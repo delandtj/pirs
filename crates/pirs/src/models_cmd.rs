@@ -102,21 +102,38 @@ fn load_reg(cwd: &Path) -> pirs_ai::RegistryFile {
 
 fn cmd_backends(cwd: &Path) -> anyhow::Result<()> {
     let reg = load_reg(cwd);
+    let store = pirs_ai::auth::CredentialStore::load_or_migrate();
     println!("backends (builtin + ~/.pirs/config.toml):");
     println!(
-        "  {:<18} {:<12} {:<28} {}",
-        "NAME", "KEY", "ENV", "BASE"
+        "  {:<18} {:<10} {:<14} {:<24} {}",
+        "NAME", "SCHEME", "STATUS", "ENV", "BASE"
     );
     for b in &reg.backends {
         let env = b.api_key_env.as_deref().unwrap_or("-");
-        let has = pirs_ai::backend_key_present(b);
-        let key = if has { "yes" } else { "no" };
-        let base = if b.base_url.len() > 40 {
-            format!("{}…", &b.base_url[..37])
+        // BackendEntry has no [auth] block yet; treat every backend as api_key
+        // (with its api_key_env) for now. See ADR-0001.
+        let scheme = pirs_ai::auth::AuthScheme::ApiKey {
+            api_key_env: b.api_key_env.clone(),
+        };
+        let status = match pirs_ai::auth::credential_status(&store, &b.name, &scheme) {
+            pirs_ai::auth::CredentialStatus::LoggedOut => "logged-out",
+            pirs_ai::auth::CredentialStatus::KeySet => "key-set",
+            pirs_ai::auth::CredentialStatus::TokenValid => "token-ok",
+            pirs_ai::auth::CredentialStatus::TokenExpired => "token-exp",
+        };
+        let base = if b.base_url.len() > 36 {
+            format!("{}...", &b.base_url[..33])
         } else {
             b.base_url.clone()
         };
-        println!("  {:<18} {:<12} {:<28} {}", b.name, key, env, base);
+        println!(
+            "  {:<18} {:<10} {:<14} {:<24} {}",
+            b.name,
+            scheme.label(),
+            status,
+            env,
+            base
+        );
         if let Some((n, age, stale)) = pirs_ai::catalog_status(&b.name) {
             let stale_s = if stale { " stale" } else { "" };
             println!("      catalog: {n} models, age {age}s{stale_s}");

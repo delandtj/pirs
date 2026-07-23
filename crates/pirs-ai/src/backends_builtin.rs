@@ -233,6 +233,15 @@ pub fn builtin_registry() -> RegistryFile {
 
 /// Whether a backend entry currently has a non-empty API key in the environment.
 pub fn backend_key_present(b: &BackendEntry) -> bool {
+    // A stored credential (credentials.json) counts as a present key, then the
+    // backend's api_key_env. See ADR-0001.
+    let stored = crate::auth::CredentialStore::load()
+        .get(&b.name)
+        .map(|c| !c.secret().is_empty())
+        .unwrap_or(false);
+    if stored {
+        return true;
+    }
     match &b.api_key_env {
         None => true,
         Some(env) => std::env::var(env).ok().filter(|s| !s.is_empty()).is_some(),

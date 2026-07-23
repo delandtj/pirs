@@ -252,6 +252,12 @@ serve = [{ backend = "b", model = "new" }]
 
     #[test]
     fn build_routing_keeps_full_serve_chain() {
+        // build_routing_provider now reads the credential store (HOME-scoped)
+        // and env vars via the resolver. Serialize env access against the auth
+        // tests and pin a clean temp HOME so this stays deterministic.
+        let _guard = crate::test_env_guard();
+        let dir = tempfile::tempdir().unwrap();
+        std::env::set_var("HOME", dir.path());
         let reg = parse_registry_toml(SAMPLE).unwrap();
         let default: Arc<dyn LlmProvider> = Arc::new(OpenAiCompat::new(None));
         let router = build_routing_provider(&reg, default, None, 0)

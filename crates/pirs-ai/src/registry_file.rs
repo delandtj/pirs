@@ -119,25 +119,29 @@ pub fn load_user_registry() -> RegistryFile {
     parse_from_config_value(&v)
 }
 
+/// Resolve a backend's key via the single credential resolver (stored
+/// credential first, then the backend's `api_key_env`). See ADR-0001.
+pub fn backend_key(store: &crate::auth::CredentialStore, b: &BackendEntry) -> Option<String> {
+    let scheme = crate::auth::AuthScheme::ApiKey {
+        api_key_env: b.api_key_env.clone(),
+    };
+    crate::auth::resolve_backend(store, &b.name, &scheme, None).secret
+}
+
 pub fn api_key_for_alias(registry: &RegistryFile, alias: &str) -> Option<String> {
     let model = registry.models.iter().find(|m| m.alias == alias)?;
     let serve = model.serve.first()?;
     let backend = registry.backends.iter().find(|b| b.name == serve.backend)?;
-    let env = backend.api_key_env.as_ref()?;
-    std::env::var(env).ok().filter(|s| !s.is_empty())
+    let store = crate::auth::CredentialStore::load_or_migrate();
+    backend_key(&store, backend)
 }
 
 pub fn first_available_backend_key(registry: &RegistryFile) -> Option<String> {
-    for b in &registry.backends {
-        if let Some(env) = &b.api_key_env {
-            if let Ok(k) = std::env::var(env) {
-                if !k.is_empty() {
-                    return Some(k);
-                }
-            }
-        }
-    }
-    None
+    let store = crate::auth::CredentialStore::load_or_migrate();
+    registry
+        .backends
+        .iter()
+        .find_map(|b| backend_key(&store, b))
 }
 
 pub fn expected_key_envs(registry: &RegistryFile) -> Vec<String> {
@@ -165,14 +169,14 @@ pub fn build_routing_provider(
     type BackendHandle = (Arc<dyn LlmProvider>, Option<String>, Vec<(String, String)>);
     let mut backend_handles: HashMap<String, BackendHandle> = HashMap::new();
 
+    // Stored credentials (credentials.json) take precedence over the backend's
+    // api_key_env, via the single resolver. See ADR-0001.
+    let store = crate::auth::CredentialStore::load_or_migrate();
+
     for b in &registry.backends {
         let kind = BackendKind::parse(&b.kind)
             .ok_or_else(|| anyhow!("backend {:?}: unknown kind {:?}", b.name, b.kind))?;
-        let api_key = b
-            .api_key_env
-            .as_ref()
-            .and_then(|env| std::env::var(env).ok())
-            .filter(|s| !s.is_empty());
+        let api_key = backend_key(&store, b);
         // Only warn for backends the user explicitly configured beyond builtins
         // is hard to know; warn only when key env is set-name but empty and
         // they have at least one other key (noise reduction for full builtin set).

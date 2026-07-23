@@ -100,6 +100,20 @@ impl CredentialStore {
         serde_json::from_str(&text).unwrap_or_default()
     }
 
+    /// Load the store, lazily migrating the legacy `auth.json` the first time
+    /// (when `credentials.json` does not yet exist). Idempotent afterwards.
+    pub fn load_or_migrate() -> Self {
+        let exists = store_path().map(|p| p.exists()).unwrap_or(false);
+        if exists {
+            return Self::load();
+        }
+        let mut store = Self::default();
+        if store.migrate_legacy() > 0 {
+            let _ = store.save();
+        }
+        store
+    }
+
     pub fn get(&self, backend: &str) -> Option<&Credential> {
         self.creds.get(backend)
     }
@@ -134,9 +148,11 @@ impl CredentialStore {
         Ok(())
     }
 
-    /// Load, mutate via `f`, and save in one shot.
+    /// Load, mutate via `f`, and save in one shot. Uses `load_or_migrate` so the
+    /// first write also folds in any legacy `auth.json` keys instead of stranding
+    /// them (the new file would otherwise suppress later migration).
     pub fn update(f: impl FnOnce(&mut Self)) -> anyhow::Result<()> {
-        let mut store = Self::load();
+        let mut store = Self::load_or_migrate();
         f(&mut store);
         store.save()
     }
@@ -251,6 +267,29 @@ mod tests {
             ..never
         };
         assert!(past.is_expired(0));
+    }
+
+    #[test]
+    fn first_write_migrates_legacy_instead_of_stranding() {
+        let _g = LOCK.lock().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        std::env::set_var("HOME", dir.path());
+        std::fs::create_dir_all(dir.path().join(".pirs")).unwrap();
+        std::fs::write(
+            dir.path().join(".pirs/auth.json"),
+            r#"{"openrouter":"sk-legacy-or"}"#,
+        )
+        .unwrap();
+        // The very first write (no credentials.json yet) must fold in the legacy
+        // key, not create a fresh file that suppresses later migration.
+        CredentialStore::update(|s| s.set("kimi", Credential::ApiKey { key: "sk-kimi".into() }))
+            .unwrap();
+        let loaded = CredentialStore::load();
+        assert_eq!(loaded.get("kimi").map(|c| c.secret()), Some("sk-kimi"));
+        assert_eq!(
+            loaded.get("openrouter").map(|c| c.secret()),
+            Some("sk-legacy-or")
+        );
     }
 
     #[test]

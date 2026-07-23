@@ -447,6 +447,15 @@ fn summarize_args(tool: &str, args: &serde_json::Value) -> String {
 #[cfg(test)]
 pub(crate) static TEST_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+/// Acquire the process-global env test lock, tolerating poisoning. Env mutation
+/// (`set_var`/`var`) is not thread-safe, so every test that touches the
+/// environment must hold this; recovering from poison stops one panicking test
+/// from cascading into unrelated ones.
+#[cfg(test)]
+pub(crate) fn test_env_guard() -> std::sync::MutexGuard<'static, ()> {
+    TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
@@ -874,13 +883,25 @@ async fn main() -> anyhow::Result<()> {
     }
     let cwd = std::env::current_dir()?;
 
-    if cli.prompt.first().map(|s| s.as_str()) == Some("login") || cli.mode == "login" {
-        let provider = if cli.provider == "anthropic" {
+    // `cli.prompt` is the whole prompt as one joined string (same convention as
+    // trust/replay/blame), so `pirs login <backend>` arrives as "login <backend>".
+    let login_spec = cli.prompt.first().map(|s| s.as_str());
+    let is_login = matches!(login_spec, Some(s) if s == "login" || s.starts_with("login "))
+        || cli.mode == "login";
+    if is_login {
+        // Optional backend after "login"; bare `pirs login` defaults to the
+        // current --provider's default backend.
+        let default_backend = if cli.provider == "anthropic" {
             "anthropic"
         } else {
             "openai"
         };
-        return auth::login(provider);
+        let backend = login_spec
+            .and_then(|s| s.strip_prefix("login"))
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(default_backend);
+        return auth::login(backend);
     }
 
     // Load ~/.pirs/secrets.env into process env (does not override existing vars).

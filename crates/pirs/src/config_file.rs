@@ -192,6 +192,7 @@ mod tests {
 
     #[test]
     fn load_layer_interpolates_env_vars_and_shell_commands() {
+        let _guard = crate::test_env_guard();
         std::env::set_var("PIRS_CONFIG_TEST_PROVIDER", "openai-from-env");
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.toml");

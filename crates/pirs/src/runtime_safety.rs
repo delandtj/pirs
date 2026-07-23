@@ -174,6 +174,7 @@ mod tests {
 
     #[test]
     fn from_resolved_prefers_cli_strings_not_env() {
+        let _guard = crate::test_env_guard();
         std::env::set_var("PIRS_PROVIDER", "anthropic");
         let cfg = SafetyConfig::from_resolved(
             PathBuf::from("/work"),
@@ -205,6 +206,9 @@ mod tests {
 
     #[test]
     fn compose_safety_before_hook_denies_bash_under_plan() {
+        // compose_safety_before_hook sets PIRS_AGENT_PROFILE (process-global env);
+        // hold the env lock so it cannot corrupt environ under a concurrent reader.
+        let _guard = crate::test_env_guard();
         // Drives the *real* installed before_tool hook, not a re-implementation.
         let cfg = SafetyConfig {
             approval: ApprovalMode::Auto,
