@@ -6,8 +6,13 @@
 //! `~/.pirs/auth.json` map, the well-known-env guessing in [`crate::env_auth`],
 //! and the env-only backend key indirection in [`crate::registry_file`].
 
+pub mod resolver;
 pub mod scheme;
 pub mod store;
 
+pub use resolver::{
+    resolve_backend, status as credential_status, AuthMaterial, AuthSource, CredentialStatus,
+    EXPIRY_SKEW_SECS,
+};
 pub use scheme::{AuthScheme, OAuthConfig, OAuthFlow};
 pub use store::{Credential, CredentialStore, Token};
