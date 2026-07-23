@@ -1,0 +1,13 @@
+//! Unified credential subsystem: per-backend auth schemes, a typed credential
+//! store, and a single resolver used by every call site.
+//!
+//! See `docs/adr/0001-multi-provider-login-schemes.md`. This module supersedes
+//! the three overlapping mechanisms it grew out of: the provider-keyed
+//! `~/.pirs/auth.json` map, the well-known-env guessing in [`crate::env_auth`],
+//! and the env-only backend key indirection in [`crate::registry_file`].
+
+pub mod scheme;
+pub mod store;
+
+pub use scheme::{AuthScheme, OAuthConfig, OAuthFlow};
+pub use store::{Credential, CredentialStore, Token};

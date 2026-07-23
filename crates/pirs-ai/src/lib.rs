@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 pub mod anthropic;
+pub mod auth;
 pub mod backends_builtin;
 pub mod catalog;
 pub mod embed;
@@ -13,6 +14,7 @@ pub mod routing;
 pub mod speech;
 pub mod sse;
 pub use anthropic::AnthropicClient;
+pub use auth::{AuthScheme, Credential, CredentialStore, OAuthConfig, OAuthFlow, Token};
 pub use backends_builtin::{
     active_backends, active_portable_models, backend_key_present, builtin_registry,
     dashscope_coding_user_agent, default_user_agent, is_dashscope_coding_url,
