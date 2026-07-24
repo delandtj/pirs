@@ -11,6 +11,8 @@
 //! path used only when no registry backend matches the request at all; it sits
 //! below everything here. See `docs/adr/0001-multi-provider-login-schemes.md`.
 
+use super::oauth;
+use super::oauth_builtin::builtin_oauth_config;
 use super::scheme::AuthScheme;
 use super::store::{Credential, CredentialStore};
 
@@ -99,6 +101,30 @@ pub fn resolve_backend(
         }
     }
     AuthMaterial::missing()
+}
+
+/// If `backend`'s stored credential is an OAuth token that is expired (within
+/// the skew) and refreshable, and the backend has a built-in OAuth config,
+/// refresh it and persist the new token. Best-effort: any failure is ignored so
+/// resolution falls back to the (stale) stored value or env. Blocking network
+/// call; intended for startup-time resolution, not a hot loop.
+pub fn refresh_if_expired(backend: &str) {
+    let store = CredentialStore::load();
+    let Some(Credential::Token(t)) = store.get(backend) else {
+        return;
+    };
+    if !t.is_expired(EXPIRY_SKEW_SECS) {
+        return;
+    }
+    let Some(refresh) = t.refresh.clone() else {
+        return;
+    };
+    let Some(cfg) = builtin_oauth_config(backend) else {
+        return;
+    };
+    if let Ok(fresh) = oauth::refresh(&cfg, &refresh) {
+        let _ = CredentialStore::update(|s| s.set(backend, Credential::Token(fresh)));
+    }
 }
 
 /// Compute the login status for a backend (no flag, no request context).

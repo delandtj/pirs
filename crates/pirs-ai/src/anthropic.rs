@@ -10,6 +10,31 @@ const DEFAULT_BASE_URL: &str = "https://api.anthropic.com";
 const ANTHROPIC_VERSION: &str = "2023-06-01";
 const DEFAULT_MAX_TOKENS: u64 = 8192;
 
+/// Claude subscription OAuth access tokens are prefixed `sk-ant-oat`; API keys
+/// are `sk-ant-api`. OAuth tokens authenticate via `Authorization: Bearer` plus
+/// a beta header, not `x-api-key`. See ADR-0001.
+fn is_oauth_token(key: &str) -> bool {
+    key.starts_with("sk-ant-oat")
+}
+
+/// Beta header value gating OAuth auth on the Messages API (override if it
+/// drifts upstream).
+fn oauth_beta() -> String {
+    std::env::var("PIRS_ANTHROPIC_OAUTH_BETA")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "oauth-2025-04-20".into())
+}
+
+/// OAuth tokens hit an aggressively rate-limited bucket without a Claude Code
+/// User-Agent; send one (override via env).
+fn oauth_user_agent() -> String {
+    std::env::var("PIRS_ANTHROPIC_OAUTH_UA")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "claude-code/2.0.0".into())
+}
+
 pub struct AnthropicClient {
     base_url: String,
     client: reqwest::Client,
@@ -98,11 +123,26 @@ async fn run_request(
     let outcome = 'retry: loop {
         let response = {
             let mut req = client.post(&url).json(&body);
+            let mut oauth_bearer = false;
             if let Some(key) = &options.api_key {
-                req = req.header("x-api-key", key);
+                if is_oauth_token(key) {
+                    // Subscription OAuth: bearer + beta + Claude Code UA, no x-api-key.
+                    req = req
+                        .header("authorization", format!("Bearer {key}"))
+                        .header("anthropic-beta", oauth_beta())
+                        .header("user-agent", oauth_user_agent());
+                    oauth_bearer = true;
+                } else {
+                    req = req.header("x-api-key", key);
+                }
             }
             req = req.header("anthropic-version", ANTHROPIC_VERSION);
             for (k, v) in &options.extra_headers {
+                // Don't let a backend's default User-Agent shadow the Claude Code
+                // UA that OAuth tokens require.
+                if oauth_bearer && k.eq_ignore_ascii_case("user-agent") {
+                    continue;
+                }
                 req = req.header(k, v);
             }
             if let Some(t) = options.timeout {
@@ -782,6 +822,14 @@ fn flush_results(out: &mut Vec<Value>, pending: &mut Vec<Value>) {
 mod tests {
     use super::*;
     use crate::{ToolResultMessage, UserMessage};
+
+    #[test]
+    fn oauth_token_discriminator() {
+        assert!(is_oauth_token("sk-ant-oat01-abc"));
+        assert!(!is_oauth_token("sk-ant-api03-abc"));
+        assert!(!is_oauth_token("sk-ant-xyz"));
+        assert!(!is_oauth_token(""));
+    }
 
     #[test]
     fn stop_reason_mapping() {

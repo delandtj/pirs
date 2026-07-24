@@ -20,6 +20,9 @@ pub fn set(backend: &str, key: &str) -> anyhow::Result<()> {
 /// Resolve a credential through the single resolver:
 /// flag > stored credential for `backend` > `env_var`.
 pub fn resolve(flag: Option<&str>, backend: &str, env_var: &str) -> Option<String> {
+    // Refresh an expired OAuth token for this backend before resolving (no-op
+    // for API keys / non-OAuth backends).
+    pirs_ai::auth::refresh_if_expired(backend);
     let store = CredentialStore::load_or_migrate();
     let scheme = AuthScheme::ApiKey {
         api_key_env: Some(env_var.to_string()),

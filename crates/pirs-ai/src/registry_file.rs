@@ -169,6 +169,11 @@ pub fn build_routing_provider(
     type BackendHandle = (Arc<dyn LlmProvider>, Option<String>, Vec<(String, String)>);
     let mut backend_handles: HashMap<String, BackendHandle> = HashMap::new();
 
+    // Refresh any expired OAuth tokens first (no-op for API keys and
+    // non-expiring credentials), then load once so keys reflect the refresh.
+    for b in &registry.backends {
+        crate::auth::refresh_if_expired(&b.name);
+    }
     // Stored credentials (credentials.json) take precedence over the backend's
     // api_key_env, via the single resolver. See ADR-0001.
     let store = crate::auth::CredentialStore::load_or_migrate();

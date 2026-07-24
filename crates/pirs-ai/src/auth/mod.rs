@@ -14,8 +14,8 @@ pub mod store;
 
 pub use oauth_builtin::{builtin_oauth_config, oauth_providers};
 pub use resolver::{
-    resolve_backend, status as credential_status, AuthMaterial, AuthSource, CredentialStatus,
-    EXPIRY_SKEW_SECS,
+    refresh_if_expired, resolve_backend, status as credential_status, AuthMaterial, AuthSource,
+    CredentialStatus, EXPIRY_SKEW_SECS,
 };
 pub use scheme::{AuthScheme, OAuthConfig, OAuthFlow};
 pub use store::{Credential, CredentialStore, Token};
