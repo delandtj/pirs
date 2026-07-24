@@ -57,8 +57,12 @@ impl AuthScheme {
 pub enum OAuthFlow {
     /// Device-authorization grant (poll the token endpoint).
     Device,
-    /// Authorization-code + PKCE with a loopback (127.0.0.1) redirect.
+    /// Authorization-code + PKCE with a loopback (127.0.0.1) redirect that pirs
+    /// captures via a one-shot local HTTP listener (OpenAI Codex style).
     Pkce,
+    /// Authorization-code + PKCE where the provider redirects to a hosted page
+    /// showing a `code#state` the user pastes back (Anthropic Claude Code style).
+    Manual,
 }
 
 /// Per-backend OAuth configuration.
@@ -73,14 +77,31 @@ pub struct OAuthConfig {
     pub token_url: String,
     #[serde(default)]
     pub scopes: Vec<String>,
-    /// Loopback redirect for the PKCE flow; ignored for device flow.
+    /// Redirect URI. For `Pkce` this is the loopback URL pirs listens on
+    /// (default `http://localhost:<loopback_port>/auth/callback`); for `Manual`
+    /// it is the provider's hosted callback page.
     #[serde(default)]
     pub redirect_url: Option<String>,
+    /// Loopback port for the `Pkce` flow (default 1455).
+    #[serde(default)]
+    pub loopback_port: Option<u16>,
+    /// Extra query params appended to the authorize URL (provider-specific, e.g.
+    /// `id_token_add_organizations=true`).
+    #[serde(default)]
+    pub extra_params: std::collections::HashMap<String, String>,
+    /// When true, after the code exchange run a second token-exchange grant to
+    /// mint a provider API key from the `id_token` (OpenAI). The minted key is
+    /// stored as the credential; the OAuth refresh token is kept to re-mint it.
+    #[serde(default)]
+    pub api_key_exchange: bool,
 }
 
 fn default_flow() -> OAuthFlow {
     OAuthFlow::Device
 }
+
+/// Default loopback port for the `Pkce` flow (OpenAI Codex uses 1455).
+pub const DEFAULT_LOOPBACK_PORT: u16 = 1455;
 
 #[cfg(test)]
 mod tests {

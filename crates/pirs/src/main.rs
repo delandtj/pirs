@@ -889,16 +889,25 @@ async fn main() -> anyhow::Result<()> {
     let is_login = matches!(login_spec, Some(s) if s == "login" || s.starts_with("login "))
         || cli.mode == "login";
     if is_login {
-        // A named backend logs straight in; bare `pirs login` shows the first-run
-        // guide instead of silently prompting for one hard-coded provider key.
-        let backend = login_spec
+        // Forms: `pirs login` (guide), `pirs login <backend>` (API key prompt),
+        // `pirs login oauth <provider>` (browser/paste OAuth flow).
+        let rest = login_spec
             .and_then(|s| s.strip_prefix("login"))
             .map(str::trim)
-            .filter(|s| !s.is_empty());
-        return match backend {
-            Some(b) => auth::login(b),
-            None => models_cmd::login_guide(&cwd),
-        };
+            .unwrap_or("");
+        if rest.is_empty() {
+            return models_cmd::login_guide(&cwd);
+        }
+        if let Some(provider) = rest.strip_prefix("oauth").map(str::trim) {
+            if provider.is_empty() {
+                anyhow::bail!(
+                    "usage: pirs login oauth <provider> (one of: {})",
+                    pirs_ai::auth::oauth_providers().join(", ")
+                );
+            }
+            return auth::oauth_login(provider);
+        }
+        return auth::login(rest);
     }
 
     // Load ~/.pirs/secrets.env into process env (does not override existing vars).

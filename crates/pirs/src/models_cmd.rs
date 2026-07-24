@@ -165,9 +165,9 @@ pub fn login_guide(cwd: &Path) -> anyhow::Result<()> {
          pirs backend add <name> <base_url> <ENV_VAR>\n  \
          pirs login <name>"
     );
-    println!(
-        "\nSubscription / OAuth logins (Claude subscription, OpenAI Plus): coming soon."
-    );
+    println!("\nSubscription / OAuth logins (no API key needed):");
+    println!("  pirs login oauth openai       # ChatGPT/OpenAI subscription (browser)");
+    println!("  pirs login oauth anthropic    # Claude subscription (paste a code)");
     println!("\nNext:");
     println!("  pirs backends            # what is configured and connected");
     println!("  pirs \"fix the bug\"       # run a task");

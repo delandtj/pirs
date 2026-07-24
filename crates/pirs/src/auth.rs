@@ -39,6 +39,23 @@ pub fn login(backend: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// `pirs login oauth <provider>`: run the browser/paste OAuth flow for a
+/// provider with a built-in reference config and store the resulting credential
+/// under that provider's backend name.
+pub fn oauth_login(provider: &str) -> anyhow::Result<()> {
+    let Some(cfg) = pirs_ai::auth::builtin_oauth_config(provider) else {
+        anyhow::bail!(
+            "no built-in OAuth config for {provider:?}; known: {}",
+            pirs_ai::auth::oauth_providers().join(", ")
+        );
+    };
+    eprintln!("Starting OAuth login for {provider}...");
+    let cred = pirs_ai::auth::oauth::login(&cfg)?;
+    CredentialStore::update(|s| s.set(provider, cred))?;
+    println!("stored {provider} OAuth credential in ~/.pirs/credentials.json (mode 600)");
+    Ok(())
+}
+
 fn read_key_from_tty(backend: &str) -> anyhow::Result<String> {
     eprint!("{backend} API key (input hidden after Enter): ");
     let mut line = String::new();
