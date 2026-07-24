@@ -100,13 +100,88 @@ fn load_reg(cwd: &Path) -> pirs_ai::RegistryFile {
     registry::load_registry_layers(cwd)
 }
 
+/// Human label for a built-in backend name (falls back to the name itself).
+fn backend_label(name: &str) -> &str {
+    match name {
+        "openrouter" => "OpenRouter (many models)",
+        "dashscope" => "Alibaba DashScope / Qwen",
+        "deepseek" => "DeepSeek",
+        "openai" => "OpenAI",
+        "groq" => "Groq",
+        "anthropic" => "Anthropic / Claude",
+        other => other,
+    }
+}
+
+/// First-run onboarding shown by bare `pirs login`: explain that a provider must
+/// be connected and how, instead of silently prompting for one hard-coded key.
+pub fn login_guide(cwd: &Path) -> anyhow::Result<()> {
+    crate::secrets_edit::ensure_pirs_dir()?;
+    let reg = load_reg(cwd);
+    let store = pirs_ai::auth::CredentialStore::load_or_migrate();
+
+    let is_logged_in = |b: &pirs_ai::BackendEntry| {
+        let scheme = pirs_ai::auth::AuthScheme::ApiKey {
+            api_key_env: b.api_key_env.clone(),
+        };
+        !matches!(
+            pirs_ai::auth::credential_status(&store, &b.name, &scheme),
+            pirs_ai::auth::CredentialStatus::LoggedOut
+        )
+    };
+    let connected: Vec<&str> = reg
+        .backends
+        .iter()
+        .filter(|b| is_logged_in(b))
+        .map(|b| b.name.as_str())
+        .collect();
+
+    println!("pirs login - connect a model provider\n");
+    if connected.is_empty() {
+        println!(
+            "No provider is connected yet. pirs works with several backends; log in to\n\
+             the one(s) you have an account for. Keys are stored in\n\
+             ~/.pirs/credentials.json (mode 600) and never touch your shell history.\n"
+        );
+    } else {
+        println!("Connected: {}.\n", connected.join(", "));
+        println!("Log in to more, or add another account below.\n");
+    }
+
+    println!("  {:<12} {:<26} {:<26} STATUS", "BACKEND", "PROVIDER", "LOG IN WITH");
+    for b in &reg.backends {
+        let status = if is_logged_in(b) { "connected" } else { "logged-out" };
+        println!(
+            "  {:<12} {:<26} {:<26} {}",
+            b.name,
+            backend_label(&b.name),
+            format!("pirs login {}", b.name),
+            status
+        );
+    }
+
+    println!(
+        "\nAnother account of the same provider, or a custom OpenAI-compatible endpoint:\n  \
+         pirs backend add <name> <base_url> <ENV_VAR>\n  \
+         pirs login <name>"
+    );
+    println!(
+        "\nSubscription / OAuth logins (Claude subscription, OpenAI Plus): coming soon."
+    );
+    println!("\nNext:");
+    println!("  pirs backends            # what is configured and connected");
+    println!("  pirs \"fix the bug\"       # run a task");
+    println!("  pirs --mode tui          # interactive console");
+    Ok(())
+}
+
 fn cmd_backends(cwd: &Path) -> anyhow::Result<()> {
     let reg = load_reg(cwd);
     let store = pirs_ai::auth::CredentialStore::load_or_migrate();
     println!("backends (builtin + ~/.pirs/config.toml):");
     println!(
-        "  {:<18} {:<10} {:<14} {:<24} {}",
-        "NAME", "SCHEME", "STATUS", "ENV", "BASE"
+        "  {:<18} {:<10} {:<14} {:<24} BASE",
+        "NAME", "SCHEME", "STATUS", "ENV"
     );
     for b in &reg.backends {
         let env = b.api_key_env.as_deref().unwrap_or("-");

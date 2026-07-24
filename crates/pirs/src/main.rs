@@ -889,19 +889,16 @@ async fn main() -> anyhow::Result<()> {
     let is_login = matches!(login_spec, Some(s) if s == "login" || s.starts_with("login "))
         || cli.mode == "login";
     if is_login {
-        // Optional backend after "login"; bare `pirs login` defaults to the
-        // current --provider's default backend.
-        let default_backend = if cli.provider == "anthropic" {
-            "anthropic"
-        } else {
-            "openai"
-        };
+        // A named backend logs straight in; bare `pirs login` shows the first-run
+        // guide instead of silently prompting for one hard-coded provider key.
         let backend = login_spec
             .and_then(|s| s.strip_prefix("login"))
             .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or(default_backend);
-        return auth::login(backend);
+            .filter(|s| !s.is_empty());
+        return match backend {
+            Some(b) => auth::login(b),
+            None => models_cmd::login_guide(&cwd),
+        };
     }
 
     // Load ~/.pirs/secrets.env into process env (does not override existing vars).
