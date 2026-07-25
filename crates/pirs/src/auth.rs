@@ -38,20 +38,30 @@ fn backend_entry(backend: &str) -> Option<pirs_ai::BackendEntry> {
     reg.backends.into_iter().find(|b| b.name == backend)
 }
 
-/// `pirs login <backend>`: store a static key. When the backend declares a token
-/// file (e.g. `kimi` -> `~/KIMI_TOKEN`) and that file has a token, import it
-/// instead of prompting. OAuth-scheme backends get their flow via
-/// `pirs login oauth <provider>`.
+/// `pirs login <backend>`: store a static key. When the backend declares token
+/// files (e.g. `kimi` -> the pi agent store, then `~/KIMI_TOKEN`) and one of them
+/// holds a token, import it instead of prompting. OAuth-scheme backends get their
+/// flow via `pirs login oauth <provider>`.
 pub fn login(backend: &str) -> anyhow::Result<()> {
     let entry = backend_entry(backend);
-    if let Some(file) = entry.as_ref().and_then(|b| b.api_key_file.clone()) {
-        if let Some(key) = pirs_ai::auth::read_key_file(&file) {
-            set(backend, &key)?;
-            println!("imported {backend} token from {file}");
-            println!("stored in ~/.pirs/credentials.json (mode 600)");
-            return Ok(());
-        }
-        eprintln!("no token in {file} - falling back to a prompt");
+    let files = entry
+        .as_ref()
+        .map(|b| b.api_key_files.clone())
+        .unwrap_or_default();
+    if let Some((file, key)) = files
+        .iter()
+        .find_map(|f| pirs_ai::auth::read_key_source(f).map(|k| (f, k)))
+    {
+        set(backend, &key)?;
+        println!("imported {backend} token from {file}");
+        println!("stored in ~/.pirs/credentials.json (mode 600)");
+        return Ok(());
+    }
+    if !files.is_empty() {
+        eprintln!(
+            "no token in {} - falling back to a prompt",
+            files.join(" or ")
+        );
     }
     let key = read_key_from_tty(backend)?;
     if key.trim().is_empty() {

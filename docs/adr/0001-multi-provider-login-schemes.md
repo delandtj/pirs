@@ -80,16 +80,25 @@ Introduce a **single credential subsystem** in `pirs-ai` that:
    explicit flag / inline
      > stored credential for this backend (credentials.json)
        > backend api_key_env (env var named by the backend)
-         > backend api_key_file (token file named by the backend)
+         > backend api_key_files (token files named by the backend, in order)
            > well-known env var for the backend kind
    ```
 
-   `api_key_file` sits **below** `api_key_env` deliberately: a token file is a
-   standing default a user drops in `$HOME` once (Kimi For Coding hands out a
-   subscription token this way, hence the built-in `kimi` backend pointing at
-   `~/KIMI_TOKEN`), while the env var is the per-invocation override used to aim
-   a single run at a different account. The file is read whole and trimmed;
-   absent, unreadable, or blank files are *not* errors, they simply fall through.
+   `api_key_files` sits **below** `api_key_env` deliberately: a token file is a
+   standing default a user drops in `$HOME` once, while the env var is the
+   per-invocation override used to aim a single run at a different account.
+   Absent, unreadable, blank, or malformed files are *not* errors, they simply
+   fall through to the next source.
+
+   Each entry is either a **raw token file** (whole contents, trimmed) or
+   `path#entry`, selecting one entry out of a **JSON credential store** -- either
+   a bare string value (`{"kimi":"sk-..."}`, pirs' own legacy `auth.json`) or an
+   object carrying the secret under `key` / `api_key` / `token` / `access_token`.
+   That second form lets pirs read a sibling agent's store in place instead of
+   demanding the user re-enter a token they already have: the built-in `kimi`
+   backend reads `~/.pi/agent/auth.json#kimi-coding` first, then `~/KIMI_TOKEN`.
+   Kimi For Coding hands out a long-lived subscription token, which is why it
+   lives in a file rather than a rotating env var.
 
    Model-aware base/key *guessing* (`env_auth.rs`) is retained **only** as the
    last-resort "no registry, no stored credential" path, and is explicitly the
@@ -99,9 +108,9 @@ Introduce a **single credential subsystem** in `pirs-ai` that:
    `ApiKey`, run the browser/device OAuth flow for `OAuth`, paste-token for
    `HeaderToken`. `pirs login <provider>` without a backend keeps working
    against the default built-in backend of that kind. When an `ApiKey` backend
-   declares an `api_key_file` that holds a token, `pirs login <backend>` imports
-   it into the store instead of prompting -- so `pirs login kimi` is a no-input
-   command once `~/KIMI_TOKEN` exists.
+   declares `api_key_files` and one of them holds a token, `pirs login <backend>`
+   imports it into the store instead of prompting -- so `pirs login kimi` is a
+   no-input command for anyone who already has a Kimi token on the machine.
 
 The subsystem is a **library component in `pirs-ai`** so both the `pirs` harness
 (with its project-trust layering on top) and `pirs-claw` (user layer only)
@@ -182,7 +191,7 @@ CredentialResolver.resolve(backend)
         |  2. CredentialStore[backend]?      -> Token -> refresh if near expiry -> bearer
         |                                        ApiKey -> bearer
         |  3. backend.auth.api_key_env set?  -> env var -> bearer
-        |  4. backend.auth.api_key_file set? -> file contents (trimmed) -> bearer
+        |  4. backend.auth.api_key_files?     -> first file/JSON entry that has one
         |  5. well-known env for kind?       -> bearer
         v
 AuthMaterial (Authorization header, extra headers e.g. DashScope User-Agent)
@@ -229,7 +238,7 @@ sits below step 5.
 - **Token storage on disk.** Mitigation: mode 600, atomic writes, never logged;
   keychain-backed store left as a future `CredentialStore` impl behind the same
   trait.
-- **`api_key_file` is user-owned, so pirs cannot vouch for its permissions**
+- **`api_key_files` are user-owned, so pirs cannot vouch for their permissions**
   (unlike `credentials.json`, which pirs writes 600). A `~/KIMI_TOKEN` left
   world-readable is exactly as exposed as the user made it. Mitigation:
   `pirs login <backend>` copies the token into the 600 store, after which the

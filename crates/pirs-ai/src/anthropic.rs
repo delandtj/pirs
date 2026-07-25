@@ -7,19 +7,19 @@ use crate::{
 };
 
 const DEFAULT_BASE_URL: &str = "https://api.anthropic.com";
-const ANTHROPIC_VERSION: &str = "2023-06-01";
+pub(crate) const ANTHROPIC_VERSION: &str = "2023-06-01";
 const DEFAULT_MAX_TOKENS: u64 = 8192;
 
 /// Claude subscription OAuth access tokens are prefixed `sk-ant-oat`; API keys
 /// are `sk-ant-api`. OAuth tokens authenticate via `Authorization: Bearer` plus
 /// a beta header, not `x-api-key`. See ADR-0001.
-fn is_oauth_token(key: &str) -> bool {
+pub(crate) fn is_oauth_token(key: &str) -> bool {
     key.starts_with("sk-ant-oat")
 }
 
 /// Beta header value gating OAuth auth on the Messages API (override if it
 /// drifts upstream).
-fn oauth_beta() -> String {
+pub(crate) fn oauth_beta() -> String {
     std::env::var("PIRS_ANTHROPIC_OAUTH_BETA")
         .ok()
         .filter(|s| !s.is_empty())
@@ -28,7 +28,7 @@ fn oauth_beta() -> String {
 
 /// OAuth tokens hit an aggressively rate-limited bucket without a Claude Code
 /// User-Agent; send one (override via env).
-fn oauth_user_agent() -> String {
+pub(crate) fn oauth_user_agent() -> String {
     std::env::var("PIRS_ANTHROPIC_OAUTH_UA")
         .ok()
         .filter(|s| !s.is_empty())

@@ -5,12 +5,13 @@
 //! explicit flag / inline
 //!   > stored credential for this backend (credentials.json)
 //!     > env var named by the backend's auth scheme (api_key_env)
-//!       > token file named by the backend's auth scheme (api_key_file)
+//!       > token files named by the backend's auth scheme (api_key_files, in order)
 //! ```
 //!
-//! The token file sits last because it is a standing default (e.g. `~/KIMI_TOKEN`
-//! dropped in a home dir once), while the env var is the per-invocation override
-//! a user reaches for to point one run at a different account.
+//! Token files sit last because they are standing defaults (e.g. `~/KIMI_TOKEN`,
+//! or the pi agent's `~/.pi/agent/auth.json`, dropped in a home dir once), while
+//! the env var is the per-invocation override a user reaches for to point one run
+//! at a different account.
 //!
 //! Model-aware base/key *guessing* ([`crate::env_auth`]) stays the last-resort
 //! path used only when no registry backend matches the request at all; it sits
@@ -30,7 +31,7 @@ pub enum AuthSource {
     Store,
     /// The env var named by the backend's `api_key_env`.
     BackendEnv,
-    /// The token file named by the backend's `api_key_file`.
+    /// One of the token files named by the backend's `api_key_files`.
     TokenFile,
     /// Nothing usable was found.
     None,
@@ -107,8 +108,8 @@ pub fn resolve_backend(
             return AuthMaterial::found(v, AuthSource::BackendEnv);
         }
     }
-    if let Some(file) = scheme.api_key_file() {
-        if let Some(v) = super::scheme::read_key_file(file) {
+    for file in scheme.api_key_files() {
+        if let Some(v) = super::scheme::read_key_source(file) {
             return AuthMaterial::found(v, AuthSource::TokenFile);
         }
     }
@@ -154,7 +155,12 @@ pub fn status(store: &CredentialStore, backend: &str, scheme: &AuthScheme) -> Cr
             // No usable stored credential; fall back to the backend env var,
             // then its token file (same order as `resolve_backend`).
             let from_env = scheme.api_key_env().and_then(non_empty_env);
-            let from_file = || scheme.api_key_file().and_then(super::scheme::read_key_file);
+            let from_file = || {
+                scheme
+                    .api_key_files()
+                    .iter()
+                    .find_map(|f| super::scheme::read_key_source(f))
+            };
             match from_env.or_else(from_file) {
                 Some(_) => CredentialStatus::KeySet,
                 None => CredentialStatus::LoggedOut,
@@ -231,7 +237,7 @@ mod tests {
         std::fs::write(&token, "sk-from-file\n").unwrap();
         let scheme = AuthScheme::ApiKey {
             api_key_env: Some("PIRS_RES_TEST".into()),
-            api_key_file: Some(token.to_string_lossy().into_owned()),
+            api_key_files: vec![token.to_string_lossy().into_owned()],
         };
 
         // No env, no store -> the file is used.
@@ -263,7 +269,7 @@ mod tests {
         std::env::remove_var("PIRS_RES_TEST");
         let scheme = AuthScheme::ApiKey {
             api_key_env: Some("PIRS_RES_TEST".into()),
-            api_key_file: Some("/definitely/not/here/KIMI_TOKEN".into()),
+            api_key_files: vec!["/definitely/not/here/KIMI_TOKEN".into()],
         };
         let store = CredentialStore::default();
         assert!(!resolve_backend(&store, "kimi", &scheme, None).is_present());

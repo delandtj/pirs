@@ -102,10 +102,23 @@ pub fn fetch_catalog(backend: &BackendEntry) -> anyhow::Result<CatalogFile> {
     // here too, not just api_key_env. See ADR-0001.
     let api_key = crate::registry_file::backend_key(&crate::auth::CredentialStore::load(), backend);
 
+    // One policy for every provider: the endpoint's own model list is the only
+    // source of truth. No static allowlists -- if a provider reports nothing,
+    // something is wrong (bad key, wrong base URL, gated User-Agent) and the
+    // error says so rather than a stale const hiding it.
     let models = match kind {
-        BackendKind::OpenaiCompatible => fetch_openai_compatible_models(backend, api_key.as_deref())?,
-        BackendKind::Anthropic => anthropic_static_models(),
-    };
+        BackendKind::OpenaiCompatible => fetch_openai_compatible_models(backend, api_key.as_deref()),
+        BackendKind::Anthropic => fetch_anthropic_models(backend, api_key.as_deref()),
+    }
+    .with_context(|| format!("catalog {}", backend.name))?;
+    if models.is_empty() {
+        bail!(
+            "catalog {}: {} reported no models -- check the key, base_url and any \
+             required User-Agent",
+            backend.name,
+            backend.base_url
+        );
+    }
 
     Ok(CatalogFile {
         backend: backend.name.clone(),
@@ -120,8 +133,7 @@ fn fetch_openai_compatible_models(
     api_key: Option<&str>,
 ) -> anyhow::Result<Vec<CatalogModel>> {
     use crate::backends_builtin::{
-        dashscope_coding_plan_models, dashscope_coding_user_agent, default_user_agent,
-        is_dashscope_coding_url,
+        dashscope_coding_user_agent, default_user_agent, is_dashscope_coding_url,
     };
 
     let base = backend.base_url.trim_end_matches('/');
@@ -158,34 +170,12 @@ fn fetch_openai_compatible_models(
     let status = resp.status();
     let body = resp.text().unwrap_or_default();
     if !status.is_success() {
-        // DashScope Coding Plan often returns 405 for /models (or any non-agent UA);
-        // fall back to the published allowlist so the picker still works.
-        let looks_coding_plan = is_dashscope_coding_url(&backend.base_url)
-            || body.to_ascii_lowercase().contains("coding agent")
-            || body.to_ascii_lowercase().contains("coding plan");
-        if looks_coding_plan
-            && (status.as_u16() == 405
-                || status.as_u16() == 403
-                || body.to_ascii_lowercase().contains("coding agent"))
-        {
-            eprintln!(
-                "[catalog: {} /models HTTP {status}; using Coding Plan static allowlist ({} models)]",
-                backend.name,
-                dashscope_coding_plan_models().len()
-            );
-            return Ok(dashscope_coding_plan_models()
-                .iter()
-                .map(|id| CatalogModel {
-                    id: (*id).into(),
-                    name: Some((*id).into()),
-                    ctx: None,
-                })
-                .collect());
-        }
+        // Surfaced as-is. A gated endpoint (the DashScope Coding Plan answers
+        // 405/403 for non-agent clients) is a real problem to fix via the
+        // backend's User-Agent, not something to paper over with a canned list.
         bail!(
-            "catalog {} HTTP {status}: {}",
-            backend.name,
-            body.chars().take(200).collect::<String>()
+            "HTTP {status}: {}",
+            body.chars().take(160).collect::<String>()
         );
     }
     parse_openai_models_json(&body)
@@ -229,22 +219,61 @@ fn parse_openai_models_json(body: &str) -> anyhow::Result<Vec<CatalogModel>> {
     Ok(models)
 }
 
-fn anthropic_static_models() -> Vec<CatalogModel> {
-    // Anthropic has no stable public /models for all API keys; ship a short list.
-    [
-        "claude-sonnet-4-5",
-        "claude-opus-4-5",
-        "claude-haiku-4-5",
-        "claude-3-5-sonnet-latest",
-        "claude-3-5-haiku-latest",
-    ]
-    .into_iter()
-    .map(|id| CatalogModel {
-        id: id.into(),
-        name: Some(id.into()),
-        ctx: None,
-    })
-    .collect()
+/// Fetch models from an Anthropic-protocol backend's `GET /v1/models`.
+///
+/// Anthropic publishes a real model list, and Anthropic-speaking third parties do
+/// too (Kimi For Coding under `/coding` returns its ids with display names and
+/// context windows), so ask rather than assume.
+fn fetch_anthropic_models(
+    backend: &BackendEntry,
+    api_key: Option<&str>,
+) -> anyhow::Result<Vec<CatalogModel>> {
+    use crate::anthropic::{is_oauth_token, oauth_beta, oauth_user_agent, ANTHROPIC_VERSION};
+    use crate::backends_builtin::default_user_agent;
+
+    let base = backend.base_url.trim_end_matches('/');
+    // `limit` is Anthropic's page size (max 1000); harmless to others.
+    let url = format!("{base}/v1/models?limit=1000");
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(60))
+        .user_agent(default_user_agent())
+        .build()
+        .context("http client")?;
+    let mut req = client.get(&url).header("anthropic-version", ANTHROPIC_VERSION);
+    let mut oauth_bearer = false;
+    if let Some(key) = api_key {
+        if is_oauth_token(key) {
+            // Subscription OAuth: bearer + beta + Claude Code UA, no x-api-key
+            // (mirrors AnthropicClient::stream).
+            req = req
+                .header("authorization", format!("Bearer {key}"))
+                .header("anthropic-beta", oauth_beta())
+                .header("user-agent", oauth_user_agent());
+            oauth_bearer = true;
+        } else {
+            req = req.header("x-api-key", key);
+        }
+    }
+    for (k, v) in &backend.headers {
+        // An OAuth request needs its Claude Code UA kept; otherwise the backend's
+        // own UA wins (Kimi For Coding gates on KimiCLI/*).
+        if oauth_bearer && k.eq_ignore_ascii_case("user-agent") {
+            continue;
+        }
+        req = req.header(k, v);
+    }
+    let resp = req.send().with_context(|| format!("GET {url}"))?;
+    let status = resp.status();
+    let body = resp.text().unwrap_or_default();
+    if !status.is_success() {
+        bail!(
+            "HTTP {status}: {}",
+            body.chars().take(160).collect::<String>()
+        );
+    }
+    // Anthropic returns {"data":[{"id","display_name",...}]} -- the same shape the
+    // OpenAI parser already reads.
+    parse_openai_models_json(&body)
 }
 
 /// Refresh one backend by name; returns catalog + path written.
@@ -268,9 +297,7 @@ pub fn refresh_backend(reg: &RegistryFile, name: &str) -> anyhow::Result<(Catalo
         if let Some(env) = &backend.api_key_env {
             sources.push(format!("{env} (env or ~/.pirs/secrets.env)"));
         }
-        if let Some(file) = &backend.api_key_file {
-            sources.push(file.clone());
-        }
+        sources.extend(backend.api_key_files.iter().cloned());
         bail!(
             "backend {name:?} has no credential; set one of: {}",
             sources.join(", ")

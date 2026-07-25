@@ -8,14 +8,16 @@ use serde::Deserialize;
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(tag = "scheme", rename_all = "snake_case")]
 pub enum AuthScheme {
-    /// Static API key. `api_key_env` names an env var that may hold it and
-    /// `api_key_file` a file whose whole contents are the key (leading `~/` is
-    /// expanded). The credential store is preferred over both when present.
+    /// Static API key. `api_key_env` names an env var that may hold it;
+    /// `api_key_files` lists files to try in order, each either a raw token file
+    /// or `path#entry` selecting one entry out of a JSON credential store (see
+    /// [`read_key_source`]). Accepts a bare string or `api_key_file = "..."` for
+    /// a single source. The credential store is preferred over both when present.
     ApiKey {
         #[serde(default)]
         api_key_env: Option<String>,
-        #[serde(default)]
-        api_key_file: Option<String>,
+        #[serde(default, alias = "api_key_file", deserialize_with = "string_or_seq")]
+        api_key_files: Vec<String>,
     },
     /// OAuth / subscription login (device-code or authorization-code + PKCE).
     /// Endpoints are per-backend so each provider can differ.
@@ -29,9 +31,47 @@ impl Default for AuthScheme {
     fn default() -> Self {
         AuthScheme::ApiKey {
             api_key_env: None,
-            api_key_file: None,
+            api_key_files: Vec::new(),
         }
     }
+}
+
+/// Accept either `x = "one"` or `x = ["one", "two"]` for a list-of-paths field,
+/// so a single token file needs no brackets in `config.toml`.
+pub(crate) fn string_or_seq<'de, D>(de: D) -> Result<Vec<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    struct V;
+    impl<'de> serde::de::Visitor<'de> for V {
+        type Value = Vec<String>;
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("a path string or a list of path strings")
+        }
+        fn visit_str<E: serde::de::Error>(self, s: &str) -> Result<Self::Value, E> {
+            Ok(vec![s.to_string()])
+        }
+        fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+            Ok(Vec::new())
+        }
+        fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+            Ok(Vec::new())
+        }
+        fn visit_some<D2: serde::Deserializer<'de>>(self, d: D2) -> Result<Self::Value, D2::Error> {
+            d.deserialize_any(V)
+        }
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(
+            self,
+            mut seq: A,
+        ) -> Result<Self::Value, A::Error> {
+            let mut out = Vec::new();
+            while let Some(s) = seq.next_element::<String>()? {
+                out.push(s);
+            }
+            Ok(out)
+        }
+    }
+    de.deserialize_any(V)
 }
 
 impl AuthScheme {
@@ -39,7 +79,7 @@ impl AuthScheme {
     pub fn api_key_env_only(env: impl Into<String>) -> Self {
         AuthScheme::ApiKey {
             api_key_env: Some(env.into()),
-            api_key_file: None,
+            api_key_files: Vec::new(),
         }
     }
 
@@ -51,11 +91,11 @@ impl AuthScheme {
         }
     }
 
-    /// The token file this scheme reads a key from, if any (`~/` unexpanded).
-    pub fn api_key_file(&self) -> Option<&str> {
+    /// Token file sources this scheme reads a key from, in order (`~/` unexpanded).
+    pub fn api_key_files(&self) -> &[String] {
         match self {
-            AuthScheme::ApiKey { api_key_file, .. } => api_key_file.as_deref(),
-            _ => None,
+            AuthScheme::ApiKey { api_key_files, .. } => api_key_files,
+            _ => &[],
         }
     }
 
@@ -142,16 +182,54 @@ pub fn expand_tilde(path: &str) -> std::path::PathBuf {
     }
 }
 
-/// Read a key out of a token file: the whole file, trimmed. Missing, unreadable
-/// or blank files yield `None` (a token file is an optional source, never a
-/// hard error).
-pub fn read_key_file(path: &str) -> Option<String> {
+/// Split a source spec into `(path, entry)`. `path#entry` selects one entry from
+/// a JSON credential store; a bare path is a raw token file. A `#` inside the
+/// path itself is not supported (use a symlink).
+pub fn split_source(spec: &str) -> (&str, Option<&str>) {
+    match spec.rsplit_once('#') {
+        Some((path, entry)) if !path.is_empty() && !entry.is_empty() => (path, Some(entry)),
+        _ => (spec, None),
+    }
+}
+
+/// Read a key from a token-file source.
+///
+/// - `path` -> the whole file, trimmed (a raw token file such as `~/KIMI_TOKEN`).
+/// - `path#entry` -> that entry of a JSON credential store, accepting either a
+///   bare string value (`{"kimi":"sk-..."}`, pirs' own legacy `auth.json`) or an
+///   object carrying the secret under `key` / `api_key` / `token` /
+///   `access_token` (`{"kimi-coding":{"type":"api_key","key":"sk-..."}}`, which
+///   is what the pi agent writes to `~/.pi/agent/auth.json`).
+///
+/// Missing, unreadable, blank, malformed, or entry-not-found all yield `None`: a
+/// token file is an optional source, never a hard error.
+pub fn read_key_source(spec: &str) -> Option<String> {
+    let (path, entry) = split_source(spec);
     let text = std::fs::read_to_string(expand_tilde(path)).ok()?;
-    let key = text.trim();
-    if key.is_empty() {
+    match entry {
+        None => non_empty(text.trim()),
+        Some(entry) => json_entry_key(&text, entry),
+    }
+}
+
+fn non_empty(s: &str) -> Option<String> {
+    if s.is_empty() {
         None
     } else {
-        Some(key.to_string())
+        Some(s.to_string())
+    }
+}
+
+/// Pull `entry`'s secret out of a JSON credential store.
+fn json_entry_key(text: &str, entry: &str) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_str(text).ok()?;
+    match value.get(entry)? {
+        serde_json::Value::String(s) => non_empty(s.trim()),
+        obj @ serde_json::Value::Object(_) => ["key", "api_key", "token", "access_token"]
+            .into_iter()
+            .find_map(|f| obj.get(f).and_then(|v| v.as_str()))
+            .and_then(|s| non_empty(s.trim())),
+        _ => None,
     }
 }
 
@@ -170,13 +248,13 @@ mod tests {
         let w: Wrap = toml::from_str("").unwrap();
         assert_eq!(w.auth, AuthScheme::default());
         assert_eq!(w.auth.api_key_env(), None);
-        assert_eq!(w.auth.api_key_file(), None);
+        assert!(w.auth.api_key_files().is_empty());
         assert_eq!(w.auth.label(), "api_key");
     }
 
     #[test]
-    fn apikey_with_token_file() {
-        let w: Wrap = toml::from_str(
+    fn token_file_accepts_bare_string_or_list() {
+        let one: Wrap = toml::from_str(
             r#"
             [auth]
             scheme = "api_key"
@@ -184,24 +262,78 @@ mod tests {
             "#,
         )
         .unwrap();
-        assert_eq!(w.auth.api_key_file(), Some("~/KIMI_TOKEN"));
+        assert_eq!(one.auth.api_key_files(), ["~/KIMI_TOKEN"]);
+
+        let many: Wrap = toml::from_str(
+            r#"
+            [auth]
+            scheme = "api_key"
+            api_key_files = ["~/.pi/agent/auth.json#kimi-coding", "~/KIMI_TOKEN"]
+            "#,
+        )
+        .unwrap();
+        assert_eq!(
+            many.auth.api_key_files(),
+            ["~/.pi/agent/auth.json#kimi-coding", "~/KIMI_TOKEN"]
+        );
     }
 
     #[test]
-    fn read_key_file_trims_and_ignores_blank() {
+    fn split_source_separates_json_entry() {
+        assert_eq!(split_source("~/KIMI_TOKEN"), ("~/KIMI_TOKEN", None));
+        assert_eq!(
+            split_source("~/.pi/agent/auth.json#kimi-coding"),
+            ("~/.pi/agent/auth.json", Some("kimi-coding"))
+        );
+        // A trailing bare '#' is not an entry selector.
+        assert_eq!(split_source("~/TOKEN#"), ("~/TOKEN#", None));
+    }
+
+    #[test]
+    fn read_raw_token_file_trims_and_ignores_blank() {
         let dir = tempfile::tempdir().unwrap();
         let good = dir.path().join("TOKEN");
         std::fs::write(&good, "  sk-kimi-abc\n\n").unwrap();
         assert_eq!(
-            read_key_file(good.to_str().unwrap()).as_deref(),
+            read_key_source(good.to_str().unwrap()).as_deref(),
             Some("sk-kimi-abc")
         );
 
         let blank = dir.path().join("BLANK");
         std::fs::write(&blank, "\n \n").unwrap();
-        assert_eq!(read_key_file(blank.to_str().unwrap()), None);
+        assert_eq!(read_key_source(blank.to_str().unwrap()), None);
 
-        assert_eq!(read_key_file(dir.path().join("nope").to_str().unwrap()), None);
+        assert_eq!(read_key_source(dir.path().join("nope").to_str().unwrap()), None);
+    }
+
+    #[test]
+    fn read_json_credential_store_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("auth.json");
+        // The shape the pi agent writes.
+        std::fs::write(
+            &path,
+            r#"{"kimi-coding":{"type":"api_key","key":"sk-kimi-from-pi"},
+                "bare":"sk-bare","junk":{"nope":1},"num":7}"#,
+        )
+        .unwrap();
+        let p = path.to_str().unwrap();
+
+        assert_eq!(
+            read_key_source(&format!("{p}#kimi-coding")).as_deref(),
+            Some("sk-kimi-from-pi")
+        );
+        // A plain string value works too (pirs' own legacy auth.json shape).
+        assert_eq!(read_key_source(&format!("{p}#bare")).as_deref(), Some("sk-bare"));
+        // Absent entry, secret-less object, and non-string all fall through.
+        assert_eq!(read_key_source(&format!("{p}#missing")), None);
+        assert_eq!(read_key_source(&format!("{p}#junk")), None);
+        assert_eq!(read_key_source(&format!("{p}#num")), None);
+
+        // Selecting an entry out of a non-JSON file is a miss, not a panic.
+        let raw = dir.path().join("RAW");
+        std::fs::write(&raw, "sk-raw").unwrap();
+        assert_eq!(read_key_source(&format!("{}#any", raw.to_str().unwrap())), None);
     }
 
     #[test]

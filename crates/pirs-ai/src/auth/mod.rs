@@ -17,5 +17,7 @@ pub use resolver::{
     refresh_if_expired, resolve_backend, status as credential_status, AuthMaterial, AuthSource,
     CredentialStatus, EXPIRY_SKEW_SECS,
 };
-pub use scheme::{expand_tilde, read_key_file, AuthScheme, OAuthConfig, OAuthFlow};
+pub use scheme::{
+    expand_tilde, read_key_source, split_source, AuthScheme, OAuthConfig, OAuthFlow,
+};
 pub use store::{Credential, CredentialStore, Token};

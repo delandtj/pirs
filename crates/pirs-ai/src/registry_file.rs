@@ -30,22 +30,24 @@ pub struct BackendEntry {
     pub kind: String,
     pub base_url: String,
     pub api_key_env: Option<String>,
-    /// Optional file holding the key verbatim (leading `~/` expanded). Read only
-    /// when the store and `api_key_env` come up empty. See ADR-0001.
-    #[serde(default)]
-    pub api_key_file: Option<String>,
+    /// Token-file sources tried in order when the store and `api_key_env` come up
+    /// empty: a raw token file, or `path#entry` selecting one entry of a JSON
+    /// credential store. Accepts `api_key_file = "..."` for a single source.
+    /// See ADR-0001.
+    #[serde(default, alias = "api_key_file", deserialize_with = "crate::auth::scheme::string_or_seq")]
+    pub api_key_files: Vec<String>,
     #[serde(default)]
     pub headers: HashMap<String, String>,
 }
 
 impl BackendEntry {
     /// This backend's auth scheme. Backends carry no `[auth]` block yet, so this
-    /// is always `ApiKey` over its `api_key_env` + `api_key_file`. Every call
+    /// is always `ApiKey` over its `api_key_env` + `api_key_files`. Every call
     /// site builds the scheme here so the sources stay in one place.
     pub fn auth_scheme(&self) -> crate::auth::AuthScheme {
         crate::auth::AuthScheme::ApiKey {
             api_key_env: self.api_key_env.clone(),
-            api_key_file: self.api_key_file.clone(),
+            api_key_files: self.api_key_files.clone(),
         }
     }
 }

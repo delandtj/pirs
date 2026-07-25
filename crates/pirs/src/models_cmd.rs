@@ -166,10 +166,20 @@ pub fn login_guide(cwd: &Path) -> anyhow::Result<()> {
     println!("\nSubscription / OAuth logins (no API key needed):");
     println!("  pirs login oauth openai       # ChatGPT/OpenAI subscription (browser)");
     println!("  pirs login oauth anthropic    # Claude subscription (paste a code)");
-    println!("\nToken-file logins (drop the token in the file, then log in):");
-    for b in reg.backends.iter().filter(|b| b.api_key_file.is_some()) {
-        let file = b.api_key_file.as_deref().unwrap_or("-");
-        println!("  pirs login {:<12} # reads {file}", b.name);
+    let with_files: Vec<_> = reg
+        .backends
+        .iter()
+        .filter(|b| !b.api_key_files.is_empty())
+        .collect();
+    if !with_files.is_empty() {
+        println!("\nToken-file logins (drop the token in the file, then log in):");
+        for b in with_files {
+            println!(
+                "  pirs login {:<12} # reads {}",
+                b.name,
+                b.api_key_files.join(" or ")
+            );
+        }
     }
     println!("\nNext:");
     println!("  pirs backends            # what is configured and connected");
@@ -210,11 +220,11 @@ fn cmd_backends(cwd: &Path) -> anyhow::Result<()> {
             env,
             base
         );
-        if let Some(file) = &b.api_key_file {
-            let exists = pirs_ai::auth::read_key_file(file).is_some();
+        for file in &b.api_key_files {
+            let found = pirs_ai::auth::read_key_source(file).is_some();
             println!(
                 "      token file: {file}{}",
-                if exists { "" } else { " (absent)" }
+                if found { "" } else { " (no token)" }
             );
         }
         if let Some((n, age, stale)) = pirs_ai::catalog_status(&b.name) {

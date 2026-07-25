@@ -110,4 +110,19 @@ on those backends (catalog + chat).
 
 - Default: `claude-cli/2.0.0` (widely accepted until pirs is allowlisted)
 - Override: `PIRS_DASHSCOPE_UA=…` or `PIRS_USER_AGENT=…`
-- If `/models` still 405s, pirs falls back to the **static Coding Plan allowlist**
+- If `/models` still 405s, `pirs models refresh dashscope` **fails with that
+  status**. There is no canned model list to fall back on: an endpoint that will
+  not list its models is a problem to fix (User-Agent, key, base URL), and a
+  stale const would only hide it.
+
+## Model catalogs come from the provider
+
+`pirs models refresh [backend]` asks each backend for its own model list -- the
+OpenAI-compatible `GET /models` or the Anthropic-protocol `GET /v1/models` -- and
+caches the answer under `~/.pirs/cache/catalogs/<backend>.json`. That response is
+the single source of truth: ids, display names and context windows all come from
+the provider, so a new model shows up the moment they ship it.
+
+There are **no hardcoded model lists** for any provider. A backend that reports
+zero models is an error naming the base URL, not an empty catalog papered over
+with a const.

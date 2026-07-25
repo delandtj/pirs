@@ -57,22 +57,6 @@ fn dashscope_headers() -> HashMap<String, String> {
     h
 }
 
-/// Static Coding Plan allowlist when `/models` is blocked or empty.
-pub fn dashscope_coding_plan_models() -> &'static [&'static str] {
-    &[
-        "qwen3.7-plus",
-        "qwen3.6-plus",
-        "qwen3.5-plus",
-        "qwen3-coder-plus",
-        "qwen3-coder-next",
-        "qwen3-max-2026-01-23",
-        "kimi-k2.5",
-        "glm-5",
-        "glm-4.7",
-        "MiniMax-M2.5",
-    ]
-}
-
 fn be(
     name: &str,
     kind: &str,
@@ -85,7 +69,7 @@ fn be(
         kind: kind.into(),
         base_url: base_url.into(),
         api_key_env: Some(api_key_env.into()),
-        api_key_file: None,
+        api_key_files: Vec::new(),
         headers,
     }
 }
@@ -96,11 +80,31 @@ fn openai_compat(name: &str, base_url: &str, api_key_env: &str) -> BackendEntry 
     be(name, "openai_compatible", base_url, api_key_env, headers)
 }
 
-/// Default token file for the `kimi` backend. Kimi For Coding hands out a
-/// subscription token rather than a rotating API key, so a file in `$HOME` is
-/// the natural place to keep it; drop the token in there and `pirs login kimi`
-/// imports it without a prompt. Overridable per backend via `api_key_file`.
-pub const KIMI_TOKEN_FILE: &str = "~/KIMI_TOKEN";
+/// Token-file sources for the `kimi` backend, in resolution order. Kimi For
+/// Coding hands out a long-lived subscription token rather than a rotating API
+/// key, so it tends to live in a file rather than an env var: the pi agent's
+/// credential store (`{"kimi-coding":{"type":"api_key","key":"..."}}`) first,
+/// then a plain `~/KIMI_TOKEN`. Override per backend via `api_key_files`.
+pub fn kimi_token_files() -> Vec<String> {
+    vec![
+        "~/.pi/agent/auth.json#kimi-coding".into(),
+        "~/KIMI_TOKEN".into(),
+    ]
+}
+
+/// Kimi For Coding speaks the **Anthropic Messages** API under `/coding`, not an
+/// OpenAI-compatible `/v1`, and gates on a `KimiCLI` User-Agent the same way the
+/// DashScope Coding Plan does. Verified against the live endpoint:
+/// `POST https://api.kimi.com/coding/v1/messages` with `x-api-key`.
+pub const KIMI_BASE_URL: &str = "https://api.kimi.com/coding";
+
+/// User-Agent the Kimi coding endpoint expects (override with `PIRS_KIMI_UA`).
+pub fn kimi_user_agent() -> String {
+    std::env::var("PIRS_KIMI_UA")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "KimiCLI/1.5".into())
+}
 
 /// Built-in backends (subscriptions). Users add more of the same kind by
 /// choosing a new `name` + `api_key_env` (e.g. `openrouter-work`).
@@ -132,10 +136,12 @@ pub fn builtin_backends() -> Vec<BackendEntry> {
         openai_compat("openai", "https://api.openai.com/v1", "OPENAI_API_KEY"),
         openai_compat("groq", "https://api.groq.com/openai/v1", "GROQ_API_KEY"),
         {
-            // Kimi For Coding (Moonshot). Subscription token, so it also reads
-            // ~/KIMI_TOKEN when neither the store nor KIMI_API_KEY has a key.
-            let mut b = openai_compat("kimi", "https://api.kimi.com/v1", "KIMI_API_KEY");
-            b.api_key_file = Some(KIMI_TOKEN_FILE.into());
+            // Kimi For Coding (Moonshot): Anthropic Messages under /coding, and a
+            // subscription token that usually lives in a file, not an env var.
+            let mut h = HashMap::new();
+            h.insert("User-Agent".into(), kimi_user_agent());
+            let mut b = be("kimi", "anthropic", KIMI_BASE_URL, "KIMI_API_KEY", h);
+            b.api_key_files = kimi_token_files();
             b
         },
         {
@@ -206,10 +212,14 @@ pub fn builtin_portable_models() -> Vec<ModelEntry> {
             ],
         ),
         model(
+            "kimi-for-coding",
+            "strong",
+            &[("kimi", "kimi-for-coding")],
+        ),
+        model(
             "kimi-k2.5",
             "strong",
             &[
-                ("kimi", "kimi-k2.5"),
                 ("dashscope", "kimi-k2.5"),
                 ("openrouter", "moonshotai/kimi-k2.5"),
             ],
@@ -258,7 +268,7 @@ pub fn builtin_registry() -> RegistryFile {
 /// single resolver knows about (store, `api_key_env`, `api_key_file`). A backend
 /// that declares no source at all needs no key. See ADR-0001.
 pub fn backend_key_present(b: &BackendEntry) -> bool {
-    if b.api_key_env.is_none() && b.api_key_file.is_none() {
+    if b.api_key_env.is_none() && b.api_key_files.is_empty() {
         return true;
     }
     let store = crate::auth::CredentialStore::load();
@@ -297,44 +307,66 @@ mod tests {
         assert!(reg.models.iter().any(|m| m.alias == "qwen-plus"));
     }
 
-    #[test]
-    fn kimi_backend_reads_env_then_token_file() {
-        let reg = builtin_registry();
-        let kimi = reg
+    fn kimi() -> BackendEntry {
+        builtin_registry()
             .backends
-            .iter()
+            .into_iter()
             .find(|b| b.name == "kimi")
-            .expect("kimi backend");
-        assert_eq!(kimi.base_url, "https://api.kimi.com/v1");
-        assert_eq!(kimi.kind, "openai_compatible");
-        assert_eq!(kimi.api_key_env.as_deref(), Some("KIMI_API_KEY"));
-        assert_eq!(kimi.api_key_file.as_deref(), Some(KIMI_TOKEN_FILE));
-
-        let scheme = kimi.auth_scheme();
-        assert_eq!(scheme.api_key_env(), Some("KIMI_API_KEY"));
-        assert_eq!(scheme.api_key_file(), Some(KIMI_TOKEN_FILE));
-
-        assert!(reg.models.iter().any(|m| m.alias == "kimi-k2.5"));
+            .expect("kimi backend")
     }
 
     #[test]
-    fn kimi_key_present_via_token_file_alone() {
-        // HOME-scoped: the store and ~/KIMI_TOKEN both hang off it.
+    fn kimi_speaks_anthropic_messages_under_coding() {
+        let kimi = kimi();
+        // Kimi For Coding is Anthropic Messages at /coding/v1/messages, NOT an
+        // OpenAI-compatible /v1. Verified against the live endpoint.
+        assert_eq!(kimi.kind, "anthropic");
+        assert_eq!(kimi.base_url, "https://api.kimi.com/coding");
+        assert_eq!(
+            kimi.headers.get("User-Agent").map(String::as_str),
+            Some("KimiCLI/1.5")
+        );
+        assert_eq!(kimi.api_key_env.as_deref(), Some("KIMI_API_KEY"));
+        assert_eq!(kimi.api_key_files, kimi_token_files());
+
+        let scheme = kimi.auth_scheme();
+        assert_eq!(scheme.api_key_env(), Some("KIMI_API_KEY"));
+        assert_eq!(scheme.api_key_files(), kimi_token_files().as_slice());
+
+        let reg = builtin_registry();
+        assert!(reg.models.iter().any(|m| m.alias == "kimi-for-coding"));
+        // kimi-k2.5 is a Moonshot model served by resellers, not by this backend.
+        let k25 = reg.models.iter().find(|m| m.alias == "kimi-k2.5").unwrap();
+        assert!(k25.serve.iter().all(|s| s.backend != "kimi"));
+    }
+
+    #[test]
+    fn kimi_key_from_pi_agent_store_then_raw_token_file() {
+        // HOME-scoped: the store, ~/.pi/agent/auth.json and ~/KIMI_TOKEN all
+        // hang off it.
         let _g = crate::test_env_guard();
         let dir = tempfile::tempdir().unwrap();
         std::env::set_var("HOME", dir.path());
         std::env::remove_var("KIMI_API_KEY");
-
-        let reg = builtin_registry();
-        let kimi = reg.backends.iter().find(|b| b.name == "kimi").unwrap();
-        assert!(!backend_key_present(kimi));
-
-        std::fs::write(dir.path().join("KIMI_TOKEN"), "sk-kimi-from-file\n").unwrap();
-        assert!(backend_key_present(kimi));
+        let kimi = kimi();
         let store = crate::auth::CredentialStore::default();
-        assert_eq!(
-            crate::registry_file::backend_key(&store, kimi).as_deref(),
-            Some("sk-kimi-from-file")
-        );
+        let key = || crate::registry_file::backend_key(&store, &kimi);
+
+        assert!(!backend_key_present(&kimi));
+
+        // A raw ~/KIMI_TOKEN is enough on its own.
+        std::fs::write(dir.path().join("KIMI_TOKEN"), "sk-kimi-raw\n").unwrap();
+        assert!(backend_key_present(&kimi));
+        assert_eq!(key().as_deref(), Some("sk-kimi-raw"));
+
+        // The pi agent store is listed first, so it wins once present.
+        std::fs::create_dir_all(dir.path().join(".pi/agent")).unwrap();
+        std::fs::write(
+            dir.path().join(".pi/agent/auth.json"),
+            r#"{"kimi-coding":{"type":"api_key","key":"sk-kimi-from-pi"}}"#,
+        )
+        .unwrap();
+        assert_eq!(key().as_deref(), Some("sk-kimi-from-pi"));
     }
+
 }

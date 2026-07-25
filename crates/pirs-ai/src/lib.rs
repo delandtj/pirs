@@ -18,6 +18,7 @@ pub use auth::{AuthScheme, Credential, CredentialStore, OAuthConfig, OAuthFlow, 
 pub use backends_builtin::{
     active_backends, active_portable_models, backend_key_present, builtin_registry,
     dashscope_coding_user_agent, default_user_agent, is_dashscope_coding_url,
+    kimi_token_files, kimi_user_agent, KIMI_BASE_URL,
 };
 pub use catalog::{
     catalog_status, load_catalog, refresh_active, refresh_backend, search_catalogs, CatalogFile,
