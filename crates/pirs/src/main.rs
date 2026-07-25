@@ -915,6 +915,21 @@ async fn main() -> anyhow::Result<()> {
     // Model registry first so backend api_key_env can satisfy auth without OPENAI_API_KEY.
     let model_registry = registry::load_registry_layers(&cwd);
 
+    // The clap default (`gpt-4o-mini`) assumes an OpenAI key. If the user never
+    // chose a model and that default has no backend they are logged in to, retarget
+    // to one they are -- otherwise a fresh `pirs login kimi` user gets an OpenAI auth
+    // error for a model they never asked for.
+    if model_src == config_file::ConfigSource::Default {
+        if let Some(alias) = registry::retarget_default_model(&model_registry, &cli.model) {
+            eprintln!(
+                "[model registry: not logged in to a backend serving '{}'; using '{alias}' \
+                 (pass --model to choose)]",
+                cli.model
+            );
+            cli.model = alias;
+        }
+    }
+
     let env_var = if cli.provider == "anthropic" {
         "ANTHROPIC_API_KEY"
     } else {
@@ -934,7 +949,10 @@ async fn main() -> anyhow::Result<()> {
                 .as_ref()
                 .and_then(|m| registry::api_key_for_alias(&model_registry, m))
         })
-        .or_else(|| registry::first_available_backend_key(&model_registry))
+        // Deliberately NOT `first_available_backend_key` here. This value becomes the
+        // router's *default* key, applied to any target without one of its own, so
+        // seeding it from an arbitrary logged-in backend leaked that backend's secret
+        // to unrelated providers. Named backends carry their own key (ADR-0001).
         .or(compat_key)
         .with_context(|| {
             let mut hint = format!(

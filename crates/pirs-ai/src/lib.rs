@@ -29,7 +29,7 @@ pub use env_auth::{non_empty_env, resolve_openai_compat, well_known_key_envs};
 pub use model_ref::{format_pin, parse_pin, ModelSpec};
 pub use openai::OpenAiCompat;
 pub use registry_file::{
-    api_key_for_alias, build_routing_provider, expected_key_envs, first_available_backend_key,
+    api_key_for_alias, build_routing_provider, expected_key_envs,
     load_user_registry, merge as merge_registry, parse_from_config_value, registry_file_has_models,
     user_config_path, BackendEntry, ModelEntry, RegistryFile, ServeEntry,
 };

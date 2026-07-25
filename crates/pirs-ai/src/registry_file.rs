@@ -151,14 +151,6 @@ pub fn api_key_for_alias(registry: &RegistryFile, alias: &str) -> Option<String>
     backend_key(&store, backend)
 }
 
-pub fn first_available_backend_key(registry: &RegistryFile) -> Option<String> {
-    let store = crate::auth::CredentialStore::load_or_migrate();
-    registry
-        .backends
-        .iter()
-        .find_map(|b| backend_key(&store, b))
-}
-
 pub fn expected_key_envs(registry: &RegistryFile) -> Vec<String> {
     let mut v: Vec<String> = registry
         .backends
@@ -183,6 +175,9 @@ pub fn build_routing_provider(
     }
     type BackendHandle = (Arc<dyn LlmProvider>, Option<String>, Vec<(String, String)>);
     let mut backend_handles: HashMap<String, BackendHandle> = HashMap::new();
+    // Backends that declare a credential source, so the router can tell "needs a
+    // login" apart from "keyless local endpoint". See ADR-0001.
+    let mut requires_key: std::collections::HashSet<String> = std::collections::HashSet::new();
 
     // Refresh any expired OAuth tokens first (no-op for API keys and
     // non-expiring credentials), then load once so keys reflect the refresh.
@@ -229,6 +224,9 @@ pub fn build_routing_provider(
                 AnthropicClient::new(Some(b.base_url.clone())).with_max_retries(max_retries),
             ),
         };
+        if b.api_key_env.is_some() || !b.api_key_files.is_empty() {
+            requires_key.insert(b.name.clone());
+        }
         backend_handles.insert(b.name.clone(), (provider, api_key, headers));
     }
 
@@ -282,12 +280,13 @@ pub fn build_routing_provider(
         );
     }
 
-    Ok(Some(Arc::new(RoutingProvider::new(
+    Ok(Some(Arc::new(RoutingProvider::with_key_requirements(
         default,
         default_api_key,
         vec![],
         backend_handles,
         routes,
+        &requires_key,
     ))))
 }
 

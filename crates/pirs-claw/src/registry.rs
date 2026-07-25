@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use pirs_ai::{
-    api_key_for_alias, build_routing_provider, first_available_backend_key, load_user_registry,
+    api_key_for_alias, build_routing_provider, load_user_registry,
     OpenAiCompat, RegistryFile, LlmProvider,
 };
 
@@ -40,9 +40,10 @@ pub fn resolve_llm(
             build_routing_provider(&reg, Arc::clone(&default), env_key.clone(), max_retries)?
         {
             if router.has_alias(model) {
-                let key = api_key_for_alias(&reg, model)
-                    .or_else(|| first_available_backend_key(&reg))
-                    .or(env_key);
+                // No "any backend's key" fallback: that key becomes the router's
+                // default, applied to targets without one of their own, which leaks
+                // one provider's secret to another. See ADR-0001.
+                let key = api_key_for_alias(&reg, model).or(env_key);
                 eprintln!(
                     "[pirs-claw registry: alias {model:?} via shared pirs_ai registry ({} model(s))]",
                     reg.models.len()

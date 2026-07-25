@@ -73,6 +73,10 @@ struct BackendHandle {
     api_key: Option<String>,
     headers: Vec<(String, String)>,
     name: String,
+    /// True when the backend declares a credential source (`api_key_env` or
+    /// `api_key_files`) and so is expected to authenticate. Lets an unauthenticated
+    /// target be told apart from a keyless-by-design local endpoint.
+    requires_key: bool,
 }
 
 /// Provider + optional key + static headers for one named backend (constructor input).
@@ -86,6 +90,27 @@ impl RoutingProvider {
         backends: HashMap<String, BackendParts>,
         routes: Vec<ModelRoute>,
     ) -> Self {
+        Self::with_key_requirements(
+            default,
+            default_api_key,
+            default_headers,
+            backends,
+            routes,
+            &Default::default(),
+        )
+    }
+
+    /// As [`RoutingProvider::new`], plus the set of backend names that declare a
+    /// credential source. Those are reported as needing a login when they resolve
+    /// without a key, instead of being sent an unauthenticated request.
+    pub fn with_key_requirements(
+        default: Arc<dyn LlmProvider>,
+        default_api_key: Option<String>,
+        default_headers: Vec<(String, String)>,
+        backends: HashMap<String, BackendParts>,
+        routes: Vec<ModelRoute>,
+        requires_key: &std::collections::HashSet<String>,
+    ) -> Self {
         let mut handles = HashMap::new();
         for (name, (provider, api_key, headers)) in backends {
             handles.insert(
@@ -94,6 +119,7 @@ impl RoutingProvider {
                     provider,
                     api_key,
                     headers,
+                    requires_key: requires_key.contains(&name),
                     name,
                 },
             );
@@ -107,6 +133,7 @@ impl RoutingProvider {
                 api_key: default_api_key,
                 headers: default_headers,
                 name: "default".into(),
+                requires_key: false,
             },
         }
     }
@@ -143,6 +170,7 @@ impl RoutingProvider {
                         provider: Arc::clone(&handle.provider),
                         api_key: handle.api_key.clone(),
                         headers: handle.headers.clone(),
+                        unauthenticated: handle.api_key.is_none() && handle.requires_key,
                     }];
                 }
                 // Unknown pin backend → empty (stream emits error).
@@ -164,11 +192,15 @@ impl RoutingProvider {
                                 provider: Arc::clone(&backend.provider),
                                 api_key: backend.api_key.clone(),
                                 headers: backend.headers.clone(),
+                                unauthenticated: backend.api_key.is_none()
+                                    && backend.requires_key,
                             });
                         }
                     }
-                    // If all keys missing, still try entries without filtering so
-                    // the user gets a provider auth error rather than silence.
+                    // No serve backend has a key: return them anyway so the caller
+                    // can name what needs a login. They carry no key and are
+                    // flagged `unauthenticated`, so nothing is sent to a provider
+                    // holding someone else's secret.
                     if out.is_empty() {
                         for t in &route.serve {
                             if let Some(backend) = self.backends.get(&t.backend) {
@@ -179,6 +211,8 @@ impl RoutingProvider {
                                     provider: Arc::clone(&backend.provider),
                                     api_key: backend.api_key.clone(),
                                     headers: backend.headers.clone(),
+                                    unauthenticated: backend.api_key.is_none()
+                                        && backend.requires_key,
                                 });
                             }
                         }
@@ -195,6 +229,7 @@ impl RoutingProvider {
                     provider: Arc::clone(&self.default.provider),
                     api_key: self.default.api_key.clone(),
                     headers: self.default.headers.clone(),
+                    unauthenticated: false,
                 }]
             }
         }
@@ -212,6 +247,7 @@ impl RoutingProvider {
                 provider: Arc::clone(&self.default.provider),
                 api_key: self.default.api_key.clone(),
                 headers: self.default.headers.clone(),
+                unauthenticated: false,
             })
     }
 
@@ -244,13 +280,19 @@ pub struct ResolvedRef {
     pub provider: Arc<dyn LlmProvider>,
     pub api_key: Option<String>,
     pub headers: Vec<(String, String)>,
+    /// The backend declares a credential source but resolved without one.
+    pub unauthenticated: bool,
 }
 
 fn options_for(resolved: &ResolvedRef, options: &CompletionOptions) -> CompletionOptions {
     let mut opts = options.clone();
-    if let Some(key) = resolved.api_key.clone() {
-        opts.api_key = Some(key);
-    }
+    // Assign unconditionally, including `None`. Credentials are keyed by backend
+    // (ADR-0001), so a target with no key of its own must go out **keyless** and
+    // get a clean auth error from its own provider. Leaving the caller's ambient
+    // key in place here used to let one backend's secret ride along to another --
+    // e.g. a Kimi token sent to api.openai.com because the session default key
+    // came from whichever backend happened to be logged in.
+    opts.api_key = resolved.api_key.clone();
     let mut headers = resolved.headers.clone();
     headers.extend(opts.extra_headers.iter().cloned());
     opts.extra_headers = headers;
@@ -319,6 +361,27 @@ impl LlmProvider for RoutingProvider {
             let msg = format!(
                 "no serve targets for {model:?} — use backend/model (e.g. dashscope/qwen3.5-plus) \
                  or a portable name from `pirs models`; check `pirs backends` for keys"
+            );
+            return Box::pin(futures_util::stream::iter(vec![
+                StreamEvent::Error(msg.clone()),
+                StreamEvent::Done(Box::new(AssistantMessage {
+                    content: vec![ContentBlock::text(msg.clone())],
+                    stop_reason: StopReason::Error,
+                    error_message: Some(msg),
+                    ..Default::default()
+                })),
+            ]));
+        }
+
+        // Every target needs a credential and none has one. Say so instead of
+        // spending a round trip per backend to collect auth errors.
+        if targets.iter().all(|t| t.unauthenticated) {
+            let mut names: Vec<&str> = targets.iter().map(|t| t.backend_name.as_str()).collect();
+            names.dedup();
+            let msg = format!(
+                "not logged in to any backend serving {model:?} ({}) - run `pirs login <backend>`, \
+                 or pick a model you are logged in to (`pirs models`)",
+                names.join(", ")
             );
             return Box::pin(futures_util::stream::iter(vec![
                 StreamEvent::Error(msg.clone()),
@@ -853,5 +916,164 @@ mod tests {
         }
         assert!(saw_error);
         assert_eq!(primary.calls.load(Ordering::SeqCst), 2);
+    }
+
+    /// Regression: a Kimi token must never ride along to api.openai.com. A serve
+    /// target whose backend has no key of its own must go out keyless, never with
+    /// the caller's ambient session key.
+    #[tokio::test]
+    async fn keyless_backend_never_inherits_another_backends_key() {
+        let openai = Arc::new(CaptureProvider {
+            seen: Mutex::new(vec![]),
+            label: "openai".into(),
+        });
+        let kimi = Arc::new(CaptureProvider {
+            seen: Mutex::new(vec![]),
+            label: "kimi".into(),
+        });
+        let default = Arc::new(CaptureProvider {
+            seen: Mutex::new(vec![]),
+            label: "default".into(),
+        });
+
+        let mut backends: HashMap<String, BackendParts> = HashMap::new();
+        // openai is logged out; kimi is logged in.
+        backends.insert(
+            "openai".into(),
+            (Arc::clone(&openai) as Arc<dyn LlmProvider>, None, vec![]),
+        );
+        backends.insert(
+            "kimi".into(),
+            (
+                Arc::clone(&kimi) as Arc<dyn LlmProvider>,
+                Some("sk-kimi-secret".into()),
+                vec![],
+            ),
+        );
+        let requires: std::collections::HashSet<String> =
+            ["openai".to_string(), "kimi".to_string()].into_iter().collect();
+
+        let router = RoutingProvider::with_key_requirements(
+            Arc::clone(&default) as Arc<dyn LlmProvider>,
+            // The session default key: previously seeded from "any logged-in
+            // backend", which is how the Kimi token reached OpenAI.
+            Some("sk-kimi-secret".into()),
+            vec![],
+            backends,
+            vec![route("gpt-4o-mini", vec![("openai", "gpt-4o-mini")])],
+            &requires,
+        );
+
+        let _ = router
+            .stream(
+                "gpt-4o-mini",
+                &Context::default(),
+                &CompletionOptions {
+                    api_key: Some("sk-kimi-secret".into()),
+                    ..Default::default()
+                },
+                tokio_util::sync::CancellationToken::new(),
+            )
+            .await
+            .collect::<Vec<_>>()
+            .await;
+
+        // The only serve backend needs a key and has none, so nothing is sent at
+        // all -- and certainly not kimi's secret.
+        let calls = openai.seen.lock().unwrap();
+        assert!(
+            calls.is_empty(),
+            "logged-out backend was contacted: {calls:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn all_targets_logged_out_reports_login_not_provider_auth_error() {
+        let openai = Arc::new(CaptureProvider {
+            seen: Mutex::new(vec![]),
+            label: "openai".into(),
+        });
+        let default = Arc::new(CaptureProvider {
+            seen: Mutex::new(vec![]),
+            label: "default".into(),
+        });
+        let mut backends: HashMap<String, BackendParts> = HashMap::new();
+        backends.insert(
+            "openai".into(),
+            (Arc::clone(&openai) as Arc<dyn LlmProvider>, None, vec![]),
+        );
+        let requires: std::collections::HashSet<String> =
+            ["openai".to_string()].into_iter().collect();
+        let router = RoutingProvider::with_key_requirements(
+            Arc::clone(&default) as Arc<dyn LlmProvider>,
+            None,
+            vec![],
+            backends,
+            vec![route("gpt-4o-mini", vec![("openai", "gpt-4o-mini")])],
+            &requires,
+        );
+
+        let events = router
+            .stream(
+                "gpt-4o-mini",
+                &Context::default(),
+                &CompletionOptions::default(),
+                tokio_util::sync::CancellationToken::new(),
+            )
+            .await
+            .collect::<Vec<_>>()
+            .await;
+        let msg = events
+            .iter()
+            .find_map(|e| match e {
+                StreamEvent::Error(m) => Some(m.clone()),
+                _ => None,
+            })
+            .expect("error event");
+        assert!(msg.contains("not logged in"), "unhelpful message: {msg}");
+        assert!(msg.contains("openai"), "does not name the backend: {msg}");
+        assert!(msg.contains("pirs login"), "no remedy offered: {msg}");
+    }
+
+    /// A backend that declares no credential source at all (local endpoint) is
+    /// still contacted keyless -- "no key" must not be conflated with "logged out".
+    #[tokio::test]
+    async fn keyless_by_design_backend_is_still_used() {
+        let local = Arc::new(CaptureProvider {
+            seen: Mutex::new(vec![]),
+            label: "local".into(),
+        });
+        let default = Arc::new(CaptureProvider {
+            seen: Mutex::new(vec![]),
+            label: "default".into(),
+        });
+        let mut backends: HashMap<String, BackendParts> = HashMap::new();
+        backends.insert(
+            "homelab".into(),
+            (Arc::clone(&local) as Arc<dyn LlmProvider>, None, vec![]),
+        );
+        // Not in `requires_key`: it needs no credential.
+        let router = RoutingProvider::with_key_requirements(
+            Arc::clone(&default) as Arc<dyn LlmProvider>,
+            None,
+            vec![],
+            backends,
+            vec![route("qwen-local", vec![("homelab", "Qwen3.6-35B")])],
+            &Default::default(),
+        );
+
+        let _ = router
+            .stream(
+                "qwen-local",
+                &Context::default(),
+                &CompletionOptions::default(),
+                tokio_util::sync::CancellationToken::new(),
+            )
+            .await
+            .collect::<Vec<_>>()
+            .await;
+        let calls = local.seen.lock().unwrap();
+        assert_eq!(calls.len(), 1, "keyless local backend was not contacted");
+        assert_eq!(calls[0].1, None, "should be called without a key");
     }
 }

@@ -234,6 +234,31 @@ sits below step 5.
 - `config.toml` grows an `[backends.auth]` block; docs (`MODELS.md`) must be
   updated. A deprecation shim carries old configs for one release.
 
+### Cross-backend key isolation (non-negotiable)
+
+"Credentials keyed by backend name" is a **security** property, not just
+ergonomics. A resolved serve target carries its own backend's key or **no key at
+all**; it never inherits an ambient session key.
+
+This was violated in practice. `first_available_backend_key` seeded the router's
+default key from whichever backend happened to be logged in, and the router only
+*overrode* that key when a target had one of its own. A user logged in only to
+`kimi`, running the default model `gpt-4o-mini`, therefore sent their Kimi
+subscription token to `api.openai.com`, which helpfully echoed it back in the
+error. Both halves are now closed:
+
+- `options_for` assigns the target's key unconditionally, `None` included, so a
+  keyless target goes out keyless instead of borrowing.
+- `first_available_backend_key` is deleted, in `pirs` and in `pirs-claw`. There is
+  no "any key will do" fallback to reintroduce.
+- A target whose backend declares a credential source but resolved without one is
+  flagged `unauthenticated`; when every target for a model is in that state the
+  router reports which backends need `pirs login` **without sending a request**.
+  Backends declaring no credential source (local endpoints) are unaffected and
+  are still called keyless.
+
+Regression tests live in `crates/pirs-ai/src/routing.rs`.
+
 ### Risks
 - **Token storage on disk.** Mitigation: mode 600, atomic writes, never logged;
   keychain-backed store left as a future `CredentialStore` impl behind the same

@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use pirs_ai::{
     api_key_for_alias as shared_api_key, build_routing_provider as shared_build,
-    expected_key_envs as shared_envs, first_available_backend_key as shared_first_key,
+    expected_key_envs as shared_envs,
     merge_registry, parse_from_config_value as shared_parse, LlmProvider, RoutingProvider,
 };
 
@@ -91,12 +91,43 @@ pub fn api_key_for_alias(registry: &RegistryFile, alias: &str) -> Option<String>
     shared_api_key(registry, alias)
 }
 
-pub fn first_available_backend_key(registry: &RegistryFile) -> Option<String> {
-    shared_first_key(registry)
-}
-
 pub fn expected_key_envs(registry: &RegistryFile) -> Vec<String> {
     shared_envs(registry)
+}
+
+/// When `current` is a portable alias with no logged-in serve backend, pick an
+/// alias that does have one. Returns `None` when `current` is already usable (or
+/// is a `backend/model` pin, or nothing is logged in at all) -- in those cases the
+/// caller must leave the user's model alone and let the real error surface.
+pub fn retarget_default_model(registry: &RegistryFile, current: &str) -> Option<String> {
+    // A pin names its backend explicitly; never second-guess that.
+    if current.contains('/') {
+        return None;
+    }
+    let active: std::collections::HashSet<&str> = pirs_ai::active_backends(registry)
+        .into_iter()
+        .map(|b| b.name.as_str())
+        .collect();
+    if active.is_empty() {
+        return None;
+    }
+    let servable = |alias: &str| {
+        registry
+            .models
+            .iter()
+            .find(|m| m.alias == alias)
+            .is_some_and(|m| m.serve.iter().any(|s| active.contains(s.backend.as_str())))
+    };
+    if servable(current) {
+        return None;
+    }
+    // First portable alias with a logged-in backend, in registry order (builtins
+    // first, then user config.toml additions).
+    registry
+        .models
+        .iter()
+        .find(|m| m.serve.iter().any(|s| active.contains(s.backend.as_str())))
+        .map(|m| m.alias.clone())
 }
 
 pub fn load_registry_layers(cwd: &Path) -> RegistryFile {
