@@ -33,6 +33,15 @@ pub use registry_file::{
     user_config_path, BackendEntry, ModelEntry, RegistryFile, ServeEntry,
 };
 pub use routing::{BackendKind, BackendSpec, ModelRoute, RoutingProvider, ServeTarget};
+
+/// One crate-wide lock for tests that mutate process env (`HOME`, key vars).
+/// Per-module locks do not compose: two modules each repointing `HOME` under
+/// their own mutex still race, which showed up as a flaky token-file lookup.
+#[cfg(test)]
+pub(crate) fn test_env_guard() -> std::sync::MutexGuard<'static, ()> {
+    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
 pub use speech::{
     env_speech_endpoints, probe_speech_base_health, resolve_speech_route, resolve_speech_route_in,
     speak_text, speak_with_failover, speech_status_lines, speech_status_lines_probed,

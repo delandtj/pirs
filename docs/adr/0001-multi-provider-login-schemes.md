@@ -80,8 +80,16 @@ Introduce a **single credential subsystem** in `pirs-ai` that:
    explicit flag / inline
      > stored credential for this backend (credentials.json)
        > backend api_key_env (env var named by the backend)
-         > well-known env var for the backend kind
+         > backend api_key_file (token file named by the backend)
+           > well-known env var for the backend kind
    ```
+
+   `api_key_file` sits **below** `api_key_env` deliberately: a token file is a
+   standing default a user drops in `$HOME` once (Kimi For Coding hands out a
+   subscription token this way, hence the built-in `kimi` backend pointing at
+   `~/KIMI_TOKEN`), while the env var is the per-invocation override used to aim
+   a single run at a different account. The file is read whole and trimmed;
+   absent, unreadable, or blank files are *not* errors, they simply fall through.
 
    Model-aware base/key *guessing* (`env_auth.rs`) is retained **only** as the
    last-resort "no registry, no stored credential" path, and is explicitly the
@@ -90,7 +98,10 @@ Introduce a **single credential subsystem** in `pirs-ai` that:
 5. Makes **`pirs login <backend>`** scheme-dispatching: prompt-and-store for
    `ApiKey`, run the browser/device OAuth flow for `OAuth`, paste-token for
    `HeaderToken`. `pirs login <provider>` without a backend keeps working
-   against the default built-in backend of that kind.
+   against the default built-in backend of that kind. When an `ApiKey` backend
+   declares an `api_key_file` that holds a token, `pirs login <backend>` imports
+   it into the store instead of prompting -- so `pirs login kimi` is a no-input
+   command once `~/KIMI_TOKEN` exists.
 
 The subsystem is a **library component in `pirs-ai`** so both the `pirs` harness
 (with its project-trust layering on top) and `pirs-claw` (user layer only)
@@ -171,7 +182,8 @@ CredentialResolver.resolve(backend)
         |  2. CredentialStore[backend]?      -> Token -> refresh if near expiry -> bearer
         |                                        ApiKey -> bearer
         |  3. backend.auth.api_key_env set?  -> env var -> bearer
-        |  4. well-known env for kind?       -> bearer
+        |  4. backend.auth.api_key_file set? -> file contents (trimmed) -> bearer
+        |  5. well-known env for kind?       -> bearer
         v
 AuthMaterial (Authorization header, extra headers e.g. DashScope User-Agent)
         |
@@ -181,7 +193,7 @@ OpenAiCompat / AnthropicClient builds the HTTP request
 
 `env_auth`'s model-aware base/key guess is invoked **only** when no registry
 backend matches the request at all (the current "empty registry" path), and
-sits below step 4.
+sits below step 5.
 
 ---
 
@@ -217,6 +229,12 @@ sits below step 4.
 - **Token storage on disk.** Mitigation: mode 600, atomic writes, never logged;
   keychain-backed store left as a future `CredentialStore` impl behind the same
   trait.
+- **`api_key_file` is user-owned, so pirs cannot vouch for its permissions**
+  (unlike `credentials.json`, which pirs writes 600). A `~/KIMI_TOKEN` left
+  world-readable is exactly as exposed as the user made it. Mitigation:
+  `pirs login <backend>` copies the token into the 600 store, after which the
+  store entry wins and the loose file is only a fallback; `pirs backends`
+  surfaces the file path so it is never an invisible credential source.
 - **OAuth loopback capture / device flow** varies per provider. Mitigation:
   scheme config carries endpoints/flow per backend; ship `ApiKey` +
   `HeaderToken` first, land one real `OAuth` provider (Anthropic sub or

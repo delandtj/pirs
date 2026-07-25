@@ -18,21 +18,41 @@ pub fn set(backend: &str, key: &str) -> anyhow::Result<()> {
 }
 
 /// Resolve a credential through the single resolver:
-/// flag > stored credential for `backend` > `env_var`.
+/// flag > stored credential for `backend` > `env_var` > the backend's token file.
 pub fn resolve(flag: Option<&str>, backend: &str, env_var: &str) -> Option<String> {
     // Refresh an expired OAuth token for this backend before resolving (no-op
     // for API keys / non-OAuth backends).
     pirs_ai::auth::refresh_if_expired(backend);
     let store = CredentialStore::load_or_migrate();
-    let scheme = AuthScheme::ApiKey {
-        api_key_env: Some(env_var.to_string()),
-    };
+    // Start from the registry entry (so a declared api_key_file counts), and
+    // fall back to the caller's env var for backends we do not know.
+    let scheme = backend_entry(backend)
+        .map(|b| b.auth_scheme())
+        .unwrap_or_else(|| AuthScheme::api_key_env_only(env_var));
     pirs_ai::auth::resolve_backend(&store, backend, &scheme, flag).secret
 }
 
-/// `pirs login <backend>`: prompt for a key and store it. OAuth-scheme backends
-/// get their flow in a later change; today this is the API-key path.
+/// The registry entry for `backend` (builtins + `~/.pirs/config.toml`), if any.
+fn backend_entry(backend: &str) -> Option<pirs_ai::BackendEntry> {
+    let reg = pirs_ai::merge_registry(pirs_ai::builtin_registry(), pirs_ai::load_user_registry());
+    reg.backends.into_iter().find(|b| b.name == backend)
+}
+
+/// `pirs login <backend>`: store a static key. When the backend declares a token
+/// file (e.g. `kimi` -> `~/KIMI_TOKEN`) and that file has a token, import it
+/// instead of prompting. OAuth-scheme backends get their flow via
+/// `pirs login oauth <provider>`.
 pub fn login(backend: &str) -> anyhow::Result<()> {
+    let entry = backend_entry(backend);
+    if let Some(file) = entry.as_ref().and_then(|b| b.api_key_file.clone()) {
+        if let Some(key) = pirs_ai::auth::read_key_file(&file) {
+            set(backend, &key)?;
+            println!("imported {backend} token from {file}");
+            println!("stored in ~/.pirs/credentials.json (mode 600)");
+            return Ok(());
+        }
+        eprintln!("no token in {file} - falling back to a prompt");
+    }
     let key = read_key_from_tty(backend)?;
     if key.trim().is_empty() {
         anyhow::bail!("empty key");

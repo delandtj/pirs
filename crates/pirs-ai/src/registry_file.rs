@@ -30,8 +30,24 @@ pub struct BackendEntry {
     pub kind: String,
     pub base_url: String,
     pub api_key_env: Option<String>,
+    /// Optional file holding the key verbatim (leading `~/` expanded). Read only
+    /// when the store and `api_key_env` come up empty. See ADR-0001.
+    #[serde(default)]
+    pub api_key_file: Option<String>,
     #[serde(default)]
     pub headers: HashMap<String, String>,
+}
+
+impl BackendEntry {
+    /// This backend's auth scheme. Backends carry no `[auth]` block yet, so this
+    /// is always `ApiKey` over its `api_key_env` + `api_key_file`. Every call
+    /// site builds the scheme here so the sources stay in one place.
+    pub fn auth_scheme(&self) -> crate::auth::AuthScheme {
+        crate::auth::AuthScheme::ApiKey {
+            api_key_env: self.api_key_env.clone(),
+            api_key_file: self.api_key_file.clone(),
+        }
+    }
 }
 
 fn default_kind() -> String {
@@ -120,12 +136,9 @@ pub fn load_user_registry() -> RegistryFile {
 }
 
 /// Resolve a backend's key via the single credential resolver (stored
-/// credential first, then the backend's `api_key_env`). See ADR-0001.
+/// credential, then `api_key_env`, then `api_key_file`). See ADR-0001.
 pub fn backend_key(store: &crate::auth::CredentialStore, b: &BackendEntry) -> Option<String> {
-    let scheme = crate::auth::AuthScheme::ApiKey {
-        api_key_env: b.api_key_env.clone(),
-    };
-    crate::auth::resolve_backend(store, &b.name, &scheme, None).secret
+    crate::auth::resolve_backend(store, &b.name, &b.auth_scheme(), None).secret
 }
 
 pub fn api_key_for_alias(registry: &RegistryFile, alias: &str) -> Option<String> {

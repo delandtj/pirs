@@ -98,11 +98,9 @@ pub fn ttl_secs() -> u64 {
 pub fn fetch_catalog(backend: &BackendEntry) -> anyhow::Result<CatalogFile> {
     let kind = BackendKind::parse(&backend.kind)
         .ok_or_else(|| anyhow!("unknown backend kind {:?}", backend.kind))?;
-    let api_key = backend
-        .api_key_env
-        .as_ref()
-        .and_then(|e| std::env::var(e).ok())
-        .filter(|s| !s.is_empty());
+    // Through the single resolver, so a stored credential or a token file works
+    // here too, not just api_key_env. See ADR-0001.
+    let api_key = crate::registry_file::backend_key(&crate::auth::CredentialStore::load(), backend);
 
     let models = match kind {
         BackendKind::OpenaiCompatible => fetch_openai_compatible_models(backend, api_key.as_deref())?,
@@ -265,12 +263,18 @@ pub fn refresh_backend(reg: &RegistryFile, name: &str) -> anyhow::Result<(Catalo
                     .join(", ")
             )
         })?;
-    if let Some(env) = &backend.api_key_env {
-        if std::env::var(env).ok().filter(|s| !s.is_empty()).is_none() {
-            bail!(
-                "backend {name:?} needs {env} set (env or ~/.pirs/secrets.env) before refresh"
-            );
+    if !crate::backend_key_present(backend) {
+        let mut sources = vec![format!("pirs login {name}")];
+        if let Some(env) = &backend.api_key_env {
+            sources.push(format!("{env} (env or ~/.pirs/secrets.env)"));
         }
+        if let Some(file) = &backend.api_key_file {
+            sources.push(file.clone());
+        }
+        bail!(
+            "backend {name:?} has no credential; set one of: {}",
+            sources.join(", ")
+        );
     }
     let cat = fetch_catalog(backend)?;
     let path = save_catalog(&cat)?;
@@ -281,11 +285,7 @@ pub fn refresh_backend(reg: &RegistryFile, name: &str) -> anyhow::Result<(Catalo
 pub fn refresh_active(reg: &RegistryFile) -> Vec<(String, Result<CatalogFile, String>)> {
     let mut out = Vec::new();
     for b in &reg.backends {
-        let has_key = match &b.api_key_env {
-            None => true,
-            Some(e) => std::env::var(e).ok().filter(|s| !s.is_empty()).is_some(),
-        };
-        if !has_key {
+        if !crate::backend_key_present(b) {
             continue;
         }
         match fetch_catalog(b).and_then(|c| {

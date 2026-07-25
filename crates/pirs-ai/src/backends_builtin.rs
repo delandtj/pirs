@@ -85,6 +85,7 @@ fn be(
         kind: kind.into(),
         base_url: base_url.into(),
         api_key_env: Some(api_key_env.into()),
+        api_key_file: None,
         headers,
     }
 }
@@ -94,6 +95,12 @@ fn openai_compat(name: &str, base_url: &str, api_key_env: &str) -> BackendEntry 
     headers.insert("User-Agent".into(), default_user_agent());
     be(name, "openai_compatible", base_url, api_key_env, headers)
 }
+
+/// Default token file for the `kimi` backend. Kimi For Coding hands out a
+/// subscription token rather than a rotating API key, so a file in `$HOME` is
+/// the natural place to keep it; drop the token in there and `pirs login kimi`
+/// imports it without a prompt. Overridable per backend via `api_key_file`.
+pub const KIMI_TOKEN_FILE: &str = "~/KIMI_TOKEN";
 
 /// Built-in backends (subscriptions). Users add more of the same kind by
 /// choosing a new `name` + `api_key_env` (e.g. `openrouter-work`).
@@ -124,6 +131,13 @@ pub fn builtin_backends() -> Vec<BackendEntry> {
         ),
         openai_compat("openai", "https://api.openai.com/v1", "OPENAI_API_KEY"),
         openai_compat("groq", "https://api.groq.com/openai/v1", "GROQ_API_KEY"),
+        {
+            // Kimi For Coding (Moonshot). Subscription token, so it also reads
+            // ~/KIMI_TOKEN when neither the store nor KIMI_API_KEY has a key.
+            let mut b = openai_compat("kimi", "https://api.kimi.com/v1", "KIMI_API_KEY");
+            b.api_key_file = Some(KIMI_TOKEN_FILE.into());
+            b
+        },
         {
             let mut h = HashMap::new();
             h.insert("User-Agent".into(), default_user_agent());
@@ -192,6 +206,15 @@ pub fn builtin_portable_models() -> Vec<ModelEntry> {
             ],
         ),
         model(
+            "kimi-k2.5",
+            "strong",
+            &[
+                ("kimi", "kimi-k2.5"),
+                ("dashscope", "kimi-k2.5"),
+                ("openrouter", "moonshotai/kimi-k2.5"),
+            ],
+        ),
+        model(
             "gpt-4o-mini",
             "fast",
             &[
@@ -231,21 +254,15 @@ pub fn builtin_registry() -> RegistryFile {
     }
 }
 
-/// Whether a backend entry currently has a non-empty API key in the environment.
+/// Whether a backend entry currently has a usable key, from any source the
+/// single resolver knows about (store, `api_key_env`, `api_key_file`). A backend
+/// that declares no source at all needs no key. See ADR-0001.
 pub fn backend_key_present(b: &BackendEntry) -> bool {
-    // A stored credential (credentials.json) counts as a present key, then the
-    // backend's api_key_env. See ADR-0001.
-    let stored = crate::auth::CredentialStore::load()
-        .get(&b.name)
-        .map(|c| !c.secret().is_empty())
-        .unwrap_or(false);
-    if stored {
+    if b.api_key_env.is_none() && b.api_key_file.is_none() {
         return true;
     }
-    match &b.api_key_env {
-        None => true,
-        Some(env) => std::env::var(env).ok().filter(|s| !s.is_empty()).is_some(),
-    }
+    let store = crate::auth::CredentialStore::load();
+    crate::auth::resolve_backend(&store, &b.name, &b.auth_scheme(), None).is_present()
 }
 
 /// Backends with keys set (or no key required).
@@ -278,5 +295,46 @@ mod tests {
         assert!(reg.backends.iter().any(|b| b.name == "openrouter"));
         assert!(reg.backends.iter().any(|b| b.name == "dashscope"));
         assert!(reg.models.iter().any(|m| m.alias == "qwen-plus"));
+    }
+
+    #[test]
+    fn kimi_backend_reads_env_then_token_file() {
+        let reg = builtin_registry();
+        let kimi = reg
+            .backends
+            .iter()
+            .find(|b| b.name == "kimi")
+            .expect("kimi backend");
+        assert_eq!(kimi.base_url, "https://api.kimi.com/v1");
+        assert_eq!(kimi.kind, "openai_compatible");
+        assert_eq!(kimi.api_key_env.as_deref(), Some("KIMI_API_KEY"));
+        assert_eq!(kimi.api_key_file.as_deref(), Some(KIMI_TOKEN_FILE));
+
+        let scheme = kimi.auth_scheme();
+        assert_eq!(scheme.api_key_env(), Some("KIMI_API_KEY"));
+        assert_eq!(scheme.api_key_file(), Some(KIMI_TOKEN_FILE));
+
+        assert!(reg.models.iter().any(|m| m.alias == "kimi-k2.5"));
+    }
+
+    #[test]
+    fn kimi_key_present_via_token_file_alone() {
+        // HOME-scoped: the store and ~/KIMI_TOKEN both hang off it.
+        let _g = crate::test_env_guard();
+        let dir = tempfile::tempdir().unwrap();
+        std::env::set_var("HOME", dir.path());
+        std::env::remove_var("KIMI_API_KEY");
+
+        let reg = builtin_registry();
+        let kimi = reg.backends.iter().find(|b| b.name == "kimi").unwrap();
+        assert!(!backend_key_present(kimi));
+
+        std::fs::write(dir.path().join("KIMI_TOKEN"), "sk-kimi-from-file\n").unwrap();
+        assert!(backend_key_present(kimi));
+        let store = crate::auth::CredentialStore::default();
+        assert_eq!(
+            crate::registry_file::backend_key(&store, kimi).as_deref(),
+            Some("sk-kimi-from-file")
+        );
     }
 }

@@ -109,6 +109,7 @@ fn backend_label(name: &str) -> &str {
         "openai" => "OpenAI",
         "groq" => "Groq",
         "anthropic" => "Anthropic / Claude",
+        "kimi" => "Kimi For Coding (Moonshot)",
         other => other,
     }
 }
@@ -121,11 +122,8 @@ pub fn login_guide(cwd: &Path) -> anyhow::Result<()> {
     let store = pirs_ai::auth::CredentialStore::load_or_migrate();
 
     let is_logged_in = |b: &pirs_ai::BackendEntry| {
-        let scheme = pirs_ai::auth::AuthScheme::ApiKey {
-            api_key_env: b.api_key_env.clone(),
-        };
         !matches!(
-            pirs_ai::auth::credential_status(&store, &b.name, &scheme),
+            pirs_ai::auth::credential_status(&store, &b.name, &b.auth_scheme()),
             pirs_ai::auth::CredentialStatus::LoggedOut
         )
     };
@@ -168,6 +166,11 @@ pub fn login_guide(cwd: &Path) -> anyhow::Result<()> {
     println!("\nSubscription / OAuth logins (no API key needed):");
     println!("  pirs login oauth openai       # ChatGPT/OpenAI subscription (browser)");
     println!("  pirs login oauth anthropic    # Claude subscription (paste a code)");
+    println!("\nToken-file logins (drop the token in the file, then log in):");
+    for b in reg.backends.iter().filter(|b| b.api_key_file.is_some()) {
+        let file = b.api_key_file.as_deref().unwrap_or("-");
+        println!("  pirs login {:<12} # reads {file}", b.name);
+    }
     println!("\nNext:");
     println!("  pirs backends            # what is configured and connected");
     println!("  pirs \"fix the bug\"       # run a task");
@@ -185,11 +188,9 @@ fn cmd_backends(cwd: &Path) -> anyhow::Result<()> {
     );
     for b in &reg.backends {
         let env = b.api_key_env.as_deref().unwrap_or("-");
-        // BackendEntry has no [auth] block yet; treat every backend as api_key
-        // (with its api_key_env) for now. See ADR-0001.
-        let scheme = pirs_ai::auth::AuthScheme::ApiKey {
-            api_key_env: b.api_key_env.clone(),
-        };
+        // BackendEntry has no [auth] block yet; every backend is api_key over
+        // its api_key_env + api_key_file. See ADR-0001.
+        let scheme = b.auth_scheme();
         let status = match pirs_ai::auth::credential_status(&store, &b.name, &scheme) {
             pirs_ai::auth::CredentialStatus::LoggedOut => "logged-out",
             pirs_ai::auth::CredentialStatus::KeySet => "key-set",
@@ -209,6 +210,13 @@ fn cmd_backends(cwd: &Path) -> anyhow::Result<()> {
             env,
             base
         );
+        if let Some(file) = &b.api_key_file {
+            let exists = pirs_ai::auth::read_key_file(file).is_some();
+            println!(
+                "      token file: {file}{}",
+                if exists { "" } else { " (absent)" }
+            );
+        }
         if let Some((n, age, stale)) = pirs_ai::catalog_status(&b.name) {
             let stale_s = if stale { " stale" } else { "" };
             println!("      catalog: {n} models, age {age}s{stale_s}");

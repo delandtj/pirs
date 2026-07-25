@@ -200,14 +200,11 @@ fn set_owner_only(_path: &std::path::Path) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Mutex;
 
-    // credentials.json is HOME-scoped; serialize env mutation across tests.
-    static LOCK: Mutex<()> = Mutex::new(());
 
     #[test]
     fn set_get_save_load_roundtrip() {
-        let _g = LOCK.lock().unwrap();
+        let _g = crate::test_env_guard();
         let dir = tempfile::tempdir().unwrap();
         std::env::set_var("HOME", dir.path());
 
@@ -271,7 +268,7 @@ mod tests {
 
     #[test]
     fn first_write_migrates_legacy_instead_of_stranding() {
-        let _g = LOCK.lock().unwrap();
+        let _g = crate::test_env_guard();
         let dir = tempfile::tempdir().unwrap();
         std::env::set_var("HOME", dir.path());
         std::fs::create_dir_all(dir.path().join(".pirs")).unwrap();
@@ -294,7 +291,7 @@ mod tests {
 
     #[test]
     fn migrate_legacy_auth_json_without_clobbering() {
-        let _g = LOCK.lock().unwrap();
+        let _g = crate::test_env_guard();
         let dir = tempfile::tempdir().unwrap();
         std::env::set_var("HOME", dir.path());
         std::fs::create_dir_all(dir.path().join(".pirs")).unwrap();

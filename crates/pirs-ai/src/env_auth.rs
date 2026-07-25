@@ -86,9 +86,7 @@ fn model_looks_openrouter(model: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Mutex;
 
-    static LOCK: Mutex<()> = Mutex::new(());
 
     fn clear_keys() {
         for k in [
@@ -104,7 +102,7 @@ mod tests {
 
     #[test]
     fn deepseek_model_prefers_deepseek_key_over_dashscope() {
-        let _g = LOCK.lock().unwrap();
+        let _g = crate::test_env_guard();
         clear_keys();
         std::env::set_var("DASHSCOPE_API_KEY", "dscope");
         std::env::set_var("DEEPSEEK_API_KEY", "dseek");
@@ -116,7 +114,7 @@ mod tests {
 
     #[test]
     fn qwen_model_prefers_dashscope() {
-        let _g = LOCK.lock().unwrap();
+        let _g = crate::test_env_guard();
         clear_keys();
         std::env::set_var("DASHSCOPE_API_KEY", "dscope");
         std::env::set_var("DEEPSEEK_API_KEY", "dseek");
@@ -128,7 +126,7 @@ mod tests {
 
     #[test]
     fn generic_prefers_dashscope_when_both_set() {
-        let _g = LOCK.lock().unwrap();
+        let _g = crate::test_env_guard();
         clear_keys();
         std::env::set_var("DASHSCOPE_API_KEY", "dscope");
         std::env::set_var("DEEPSEEK_API_KEY", "dseek");
@@ -140,7 +138,7 @@ mod tests {
 
     #[test]
     fn empty_env_values_ignored() {
-        let _g = LOCK.lock().unwrap();
+        let _g = crate::test_env_guard();
         clear_keys();
         std::env::set_var("OPENAI_API_KEY", "");
         std::env::set_var("DEEPSEEK_API_KEY", "dseek");

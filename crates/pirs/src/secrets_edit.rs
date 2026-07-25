@@ -161,6 +161,9 @@ mod tests {
             std::env::var("OPENROUTER_API_KEY").ok().as_deref(),
             Some("sk-new")
         );
+        // set_secret_env writes the process env too; leaving it set leaks into
+        // later tests in this binary (a keyed backend where they expect none).
+        std::env::remove_var("OPENROUTER_API_KEY");
     }
 
     #[test]

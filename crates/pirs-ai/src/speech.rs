@@ -374,10 +374,9 @@ fn endpoints_for_alias(reg: &RegistryFile, alias: &str) -> Option<Vec<SpeechEndp
 }
 
 fn endpoint_from_backend(b: &BackendEntry, model: &str) -> SpeechEndpoint {
-    let api_key = b
-        .api_key_env
-        .as_ref()
-        .and_then(|e| non_empty_env(e));
+    // Single resolver: store, then api_key_env, then api_key_file. See ADR-0001.
+    let api_key =
+        crate::registry_file::backend_key(&crate::auth::CredentialStore::load(), b);
     SpeechEndpoint {
         backend_name: b.name.clone(),
         base_url: b.base_url.trim_end_matches('/').to_string(),

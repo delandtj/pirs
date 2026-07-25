@@ -258,12 +258,18 @@ serve = [{ backend = "b", model = "new" }]
         let _guard = crate::test_env_guard();
         let dir = tempfile::tempdir().unwrap();
         std::env::set_var("HOME", dir.path());
+        // `targets_for` drops keyless backends, so pin both keys rather than
+        // inheriting whatever the ambient env (or an earlier test) left behind.
+        std::env::set_var("OPENROUTER_API_KEY", "sk-test-or");
+        std::env::set_var("DASHSCOPE_API_KEY", "sk-test-ds");
         let reg = parse_registry_toml(SAMPLE).unwrap();
         let default: Arc<dyn LlmProvider> = Arc::new(OpenAiCompat::new(None));
         let router = build_routing_provider(&reg, default, None, 0)
             .unwrap()
             .expect("router");
         let targets = router.targets_for("deepseek-v4-flash");
+        std::env::remove_var("OPENROUTER_API_KEY");
+        std::env::remove_var("DASHSCOPE_API_KEY");
         assert_eq!(targets.len(), 2);
         assert_eq!(targets[0].backend_name, "openrouter");
         assert_eq!(targets[1].backend_name, "dashscope");

@@ -8,11 +8,14 @@ use serde::Deserialize;
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(tag = "scheme", rename_all = "snake_case")]
 pub enum AuthScheme {
-    /// Static API key. `api_key_env` names an env var that may hold it (the
-    /// credential store is preferred when present).
+    /// Static API key. `api_key_env` names an env var that may hold it and
+    /// `api_key_file` a file whose whole contents are the key (leading `~/` is
+    /// expanded). The credential store is preferred over both when present.
     ApiKey {
         #[serde(default)]
         api_key_env: Option<String>,
+        #[serde(default)]
+        api_key_file: Option<String>,
     },
     /// OAuth / subscription login (device-code or authorization-code + PKCE).
     /// Endpoints are per-backend so each provider can differ.
@@ -24,15 +27,34 @@ pub enum AuthScheme {
 
 impl Default for AuthScheme {
     fn default() -> Self {
-        AuthScheme::ApiKey { api_key_env: None }
+        AuthScheme::ApiKey {
+            api_key_env: None,
+            api_key_file: None,
+        }
     }
 }
 
 impl AuthScheme {
+    /// An `ApiKey` scheme reading only the named env var.
+    pub fn api_key_env_only(env: impl Into<String>) -> Self {
+        AuthScheme::ApiKey {
+            api_key_env: Some(env.into()),
+            api_key_file: None,
+        }
+    }
+
     /// The env var this scheme reads a key from, if any.
     pub fn api_key_env(&self) -> Option<&str> {
         match self {
-            AuthScheme::ApiKey { api_key_env } => api_key_env.as_deref(),
+            AuthScheme::ApiKey { api_key_env, .. } => api_key_env.as_deref(),
+            _ => None,
+        }
+    }
+
+    /// The token file this scheme reads a key from, if any (`~/` unexpanded).
+    pub fn api_key_file(&self) -> Option<&str> {
+        match self {
+            AuthScheme::ApiKey { api_key_file, .. } => api_key_file.as_deref(),
             _ => None,
         }
     }
@@ -103,6 +125,36 @@ fn default_flow() -> OAuthFlow {
 /// Default loopback port for the `Pkce` flow (OpenAI Codex uses 1455).
 pub const DEFAULT_LOOPBACK_PORT: u16 = 1455;
 
+/// Expand a leading `~/` (or a bare `~`) against `$HOME`. Any other path is
+/// returned as-is, so absolute and relative paths keep working.
+pub fn expand_tilde(path: &str) -> std::path::PathBuf {
+    let Some(rest) = path.strip_prefix('~') else {
+        return std::path::PathBuf::from(path);
+    };
+    let Some(home) = std::env::var_os("HOME") else {
+        return std::path::PathBuf::from(path);
+    };
+    let rest = rest.trim_start_matches('/');
+    if rest.is_empty() {
+        std::path::PathBuf::from(home)
+    } else {
+        std::path::PathBuf::from(home).join(rest)
+    }
+}
+
+/// Read a key out of a token file: the whole file, trimmed. Missing, unreadable
+/// or blank files yield `None` (a token file is an optional source, never a
+/// hard error).
+pub fn read_key_file(path: &str) -> Option<String> {
+    let text = std::fs::read_to_string(expand_tilde(path)).ok()?;
+    let key = text.trim();
+    if key.is_empty() {
+        None
+    } else {
+        Some(key.to_string())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -116,8 +168,50 @@ mod tests {
     #[test]
     fn absent_auth_defaults_to_apikey() {
         let w: Wrap = toml::from_str("").unwrap();
-        assert_eq!(w.auth, AuthScheme::ApiKey { api_key_env: None });
+        assert_eq!(w.auth, AuthScheme::default());
+        assert_eq!(w.auth.api_key_env(), None);
+        assert_eq!(w.auth.api_key_file(), None);
         assert_eq!(w.auth.label(), "api_key");
+    }
+
+    #[test]
+    fn apikey_with_token_file() {
+        let w: Wrap = toml::from_str(
+            r#"
+            [auth]
+            scheme = "api_key"
+            api_key_file = "~/KIMI_TOKEN"
+            "#,
+        )
+        .unwrap();
+        assert_eq!(w.auth.api_key_file(), Some("~/KIMI_TOKEN"));
+    }
+
+    #[test]
+    fn read_key_file_trims_and_ignores_blank() {
+        let dir = tempfile::tempdir().unwrap();
+        let good = dir.path().join("TOKEN");
+        std::fs::write(&good, "  sk-kimi-abc\n\n").unwrap();
+        assert_eq!(
+            read_key_file(good.to_str().unwrap()).as_deref(),
+            Some("sk-kimi-abc")
+        );
+
+        let blank = dir.path().join("BLANK");
+        std::fs::write(&blank, "\n \n").unwrap();
+        assert_eq!(read_key_file(blank.to_str().unwrap()), None);
+
+        assert_eq!(read_key_file(dir.path().join("nope").to_str().unwrap()), None);
+    }
+
+    #[test]
+    fn expand_tilde_uses_home() {
+        let home = std::env::var("HOME").unwrap_or_else(|_| "/root".into());
+        assert_eq!(
+            expand_tilde("~/KIMI_TOKEN"),
+            std::path::PathBuf::from(&home).join("KIMI_TOKEN")
+        );
+        assert_eq!(expand_tilde("/abs/path"), std::path::PathBuf::from("/abs/path"));
     }
 
     #[test]

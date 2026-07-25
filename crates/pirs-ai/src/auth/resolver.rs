@@ -5,7 +5,12 @@
 //! explicit flag / inline
 //!   > stored credential for this backend (credentials.json)
 //!     > env var named by the backend's auth scheme (api_key_env)
+//!       > token file named by the backend's auth scheme (api_key_file)
 //! ```
+//!
+//! The token file sits last because it is a standing default (e.g. `~/KIMI_TOKEN`
+//! dropped in a home dir once), while the env var is the per-invocation override
+//! a user reaches for to point one run at a different account.
 //!
 //! Model-aware base/key *guessing* ([`crate::env_auth`]) stays the last-resort
 //! path used only when no registry backend matches the request at all; it sits
@@ -25,6 +30,8 @@ pub enum AuthSource {
     Store,
     /// The env var named by the backend's `api_key_env`.
     BackendEnv,
+    /// The token file named by the backend's `api_key_file`.
+    TokenFile,
     /// Nothing usable was found.
     None,
 }
@@ -100,6 +107,11 @@ pub fn resolve_backend(
             return AuthMaterial::found(v, AuthSource::BackendEnv);
         }
     }
+    if let Some(file) = scheme.api_key_file() {
+        if let Some(v) = super::scheme::read_key_file(file) {
+            return AuthMaterial::found(v, AuthSource::TokenFile);
+        }
+    }
     AuthMaterial::missing()
 }
 
@@ -139,8 +151,11 @@ pub fn status(store: &CredentialStore, backend: &str, scheme: &AuthScheme) -> Cr
         }
         Some(Credential::ApiKey { key }) if !key.is_empty() => CredentialStatus::KeySet,
         _ => {
-            // No usable stored credential; fall back to the backend env var.
-            match scheme.api_key_env().and_then(non_empty_env) {
+            // No usable stored credential; fall back to the backend env var,
+            // then its token file (same order as `resolve_backend`).
+            let from_env = scheme.api_key_env().and_then(non_empty_env);
+            let from_file = || scheme.api_key_file().and_then(super::scheme::read_key_file);
+            match from_env.or_else(from_file) {
                 Some(_) => CredentialStatus::KeySet,
                 None => CredentialStatus::LoggedOut,
             }
@@ -152,19 +167,15 @@ pub fn status(store: &CredentialStore, backend: &str, scheme: &AuthScheme) -> Cr
 mod tests {
     use super::*;
     use crate::auth::store::Token;
-    use std::sync::Mutex;
 
-    static LOCK: Mutex<()> = Mutex::new(());
 
     fn apikey_scheme(env: &str) -> AuthScheme {
-        AuthScheme::ApiKey {
-            api_key_env: Some(env.to_string()),
-        }
+        AuthScheme::api_key_env_only(env)
     }
 
     #[test]
     fn flag_beats_store_and_env() {
-        let _g = LOCK.lock().unwrap();
+        let _g = crate::test_env_guard();
         std::env::set_var("PIRS_RES_TEST", "from-env");
         let mut store = CredentialStore::default();
         store.set("b", Credential::ApiKey { key: "from-store".into() });
@@ -177,7 +188,7 @@ mod tests {
 
     #[test]
     fn store_beats_env() {
-        let _g = LOCK.lock().unwrap();
+        let _g = crate::test_env_guard();
         std::env::set_var("PIRS_RES_TEST", "from-env");
         let mut store = CredentialStore::default();
         store.set("b", Credential::ApiKey { key: "from-store".into() });
@@ -190,7 +201,7 @@ mod tests {
 
     #[test]
     fn env_when_no_store_entry() {
-        let _g = LOCK.lock().unwrap();
+        let _g = crate::test_env_guard();
         std::env::set_var("PIRS_RES_TEST", "from-env");
         let store = CredentialStore::default();
 
@@ -202,7 +213,7 @@ mod tests {
 
     #[test]
     fn empty_flag_and_empty_env_fall_through() {
-        let _g = LOCK.lock().unwrap();
+        let _g = crate::test_env_guard();
         std::env::set_var("PIRS_RES_TEST", "");
         let store = CredentialStore::default();
 
@@ -210,6 +221,53 @@ mod tests {
         assert!(!m.is_present());
         assert_eq!(m.source, AuthSource::None);
         std::env::remove_var("PIRS_RES_TEST");
+    }
+
+    #[test]
+    fn token_file_is_last_resort_under_env() {
+        let _g = crate::test_env_guard();
+        let dir = tempfile::tempdir().unwrap();
+        let token = dir.path().join("KIMI_TOKEN");
+        std::fs::write(&token, "sk-from-file\n").unwrap();
+        let scheme = AuthScheme::ApiKey {
+            api_key_env: Some("PIRS_RES_TEST".into()),
+            api_key_file: Some(token.to_string_lossy().into_owned()),
+        };
+
+        // No env, no store -> the file is used.
+        std::env::remove_var("PIRS_RES_TEST");
+        let store = CredentialStore::default();
+        let m = resolve_backend(&store, "kimi", &scheme, None);
+        assert_eq!(m.secret.as_deref(), Some("sk-from-file"));
+        assert_eq!(m.source, AuthSource::TokenFile);
+        assert_eq!(status(&store, "kimi", &scheme), CredentialStatus::KeySet);
+
+        // Env overrides the standing file.
+        std::env::set_var("PIRS_RES_TEST", "from-env");
+        let m = resolve_backend(&store, "kimi", &scheme, None);
+        assert_eq!(m.secret.as_deref(), Some("from-env"));
+        assert_eq!(m.source, AuthSource::BackendEnv);
+
+        // Stored credential overrides both.
+        let mut store = CredentialStore::default();
+        store.set("kimi", Credential::ApiKey { key: "from-store".into() });
+        let m = resolve_backend(&store, "kimi", &scheme, None);
+        assert_eq!(m.secret.as_deref(), Some("from-store"));
+        assert_eq!(m.source, AuthSource::Store);
+        std::env::remove_var("PIRS_RES_TEST");
+    }
+
+    #[test]
+    fn missing_token_file_is_logged_out_not_an_error() {
+        let _g = crate::test_env_guard();
+        std::env::remove_var("PIRS_RES_TEST");
+        let scheme = AuthScheme::ApiKey {
+            api_key_env: Some("PIRS_RES_TEST".into()),
+            api_key_file: Some("/definitely/not/here/KIMI_TOKEN".into()),
+        };
+        let store = CredentialStore::default();
+        assert!(!resolve_backend(&store, "kimi", &scheme, None).is_present());
+        assert_eq!(status(&store, "kimi", &scheme), CredentialStatus::LoggedOut);
     }
 
     #[test]
