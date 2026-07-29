@@ -40,8 +40,8 @@ mod weak_compose;
 
 use cli::Cli;
 use gates::{
-    chain_gate_with_extensions, install_gate_if_absent, install_profile_under_yolo_if_needed,
-    summarize_args,
+    chain_gate_with_extensions, install_gate_if_absent, install_post_edit_verify_hook,
+    install_profile_under_yolo_if_needed, summarize_args,
 };
 
 use printer::Printer;
@@ -284,7 +284,17 @@ async fn main() -> anyhow::Result<()> {
     // user to remember every flag. Pure rules live in weak_compose (unit-tested).
     if cli.weak {
         let detected = if cli.verify.is_none() && !cli.prompt.is_empty() {
-            pirs_tools::run_tests::detect_verify_command(&cwd)
+            // Prefer typecheck (cargo check) over full test suite for weak gates.
+            let profile = pirs_tools::detect_profile(&cwd);
+            pirs_tools::preferred_verify_action(&profile)
+                .map(|(action, cmd)| {
+                    let eco = profile
+                        .toolchain
+                        .clone()
+                        .unwrap_or_else(|| action.to_string());
+                    (eco, cmd)
+                })
+                .or_else(|| pirs_tools::run_tests::detect_verify_command(&cwd))
         } else {
             None
         };
@@ -523,10 +533,11 @@ async fn main() -> anyhow::Result<()> {
             .collect();
         if rest.iter().any(|a| *a == "-h" || *a == "--help") {
             println!(
-                "usage: pirs review [--json] [--from REV] [--to REV] [--no-untracked]\n\
+                "usage: pirs review [--json] [--from REV] [--to REV] [--no-untracked] [--cargo-check]\n\
                  \n\
                  Deterministic review plan over git changes (model does not choose files).\n\
-                 Emits structured findings (JSON with --json). Read-only tool diet only."
+                 Emits structured findings (JSON with --json). Read-only tool diet only.\n\
+                 --cargo-check runs cargo check (JSON) when Cargo.toml is present."
             );
             return Ok(());
         }
@@ -1144,6 +1155,11 @@ async fn main() -> anyhow::Result<()> {
     // yolo + --agent-profile plan (etc.) with no extensions: still enforce denials.
     install_profile_under_yolo_if_needed(&mut hooks, &gate_hook, &cli.approval, safety);
 
+    // Always-on post-edit verify: after successful file mutations, run the
+    // auto-detected typecheck/lint/test and append a structured note so the
+    // model does not invent shell commands. Opt out: PIRS_POST_EDIT_VERIFY=0.
+    install_post_edit_verify_hook(&mut hooks, &cwd);
+
     // Subagents must inherit profile/approval even when --no-extensions left
     // policy_slot empty (previously only filled inside the extensions branch).
     {
@@ -1230,7 +1246,9 @@ async fn main() -> anyhow::Result<()> {
         })
     };
     if let Some(ref m) = repo_map {
-        eprintln!("[repo_map: {} chars]", m.len());
+        if crate::system_prompt::map_inject_is_material(Some(m.as_str())) {
+            eprintln!("[repo_map: {} chars]", m.len());
+        }
     }
 
     // Publish inspectable runtime snapshot *before* system prompt so the LLM
@@ -1289,8 +1307,30 @@ async fn main() -> anyhow::Result<()> {
         pack_names.len()
     );
 
-    let mut system =
-        crate::system_prompt::build_system_prompt_with_map(&cwd, &tools, repo_map.as_deref(), cli.weak);
+    // Memory before prefix so auto-recall can inject without a `recall` tool call.
+    if let Err(e) = pirs_agent::memory::init_global(&cwd.join(".pirs").join("memory.db")) {
+        eprintln!("[memory disabled: {e}]");
+    }
+    let prompt_query = cli.prompt.join(" ");
+    let auto_recall = pirs_agent::memory::global().and_then(|store| {
+        let section = store.auto_recall_section(&prompt_query, &[], 5);
+        if section.trim().is_empty() {
+            None
+        } else {
+            Some(section)
+        }
+    });
+    if let Some(ref r) = auto_recall {
+        eprintln!("[auto_recall: {} chars]", r.len());
+    }
+
+    let mut system = crate::system_prompt::build_system_prompt_full(
+        &cwd,
+        &tools,
+        repo_map.as_deref(),
+        cli.weak,
+        auto_recall.as_deref(),
+    );
     // Progressive agentskills index (shared with pirs-claw) via discovery helper.
     if let Some(block) = crate::discovery::skills_prompt_block(&skills) {
         system.push_str(&block);
@@ -1371,6 +1411,22 @@ async fn main() -> anyhow::Result<()> {
         let set: pirs_agent::agent_loop::VisibleTools = std::sync::Arc::new(std::sync::Mutex::new(
             pirs_agent::use_tool::UseTool::default_visible(),
         ));
+        // Log which diet tools are actually registered (e.g. lsp only when
+        // project + language server present). Names in the allowlist but not
+        // in `tools` never appear in the model schema.
+        {
+            let registered: Vec<&str> = tools.iter().map(|t| t.name()).collect();
+            let live: Vec<&str> = pirs_agent::use_tool::UseTool::DIET_VISIBLE
+                .iter()
+                .copied()
+                .filter(|n| *n != "use_tool" && registered.iter().any(|r| r == n))
+                .collect();
+            eprintln!(
+                "[tool_diet: {} core+nav tools visible — {}]",
+                live.len(),
+                live.join(", ")
+            );
+        }
         let use_tool = pirs_agent::use_tool::UseTool::new(&set, &tools);
         tools.push(use_tool);
         (Some(set), tools)
@@ -1489,11 +1545,14 @@ async fn main() -> anyhow::Result<()> {
         }
         None => None,
     };
-    if let Err(e) = pirs_agent::memory::init_global(&cwd.join(".pirs").join("memory.db")) {
-        eprintln!("[memory disabled: {e}]");
-    } else {
-        // Scope recall to this session so it doesn't surface stale hits from
-        // unrelated past tasks in the same repo.
+    // Memory may already be open for auto-recall inject; re-scope to this session
+    // so tool-time `recall` stays session-local (prefix used cross-session pool).
+    if pirs_agent::memory::global().is_none() {
+        if let Err(e) = pirs_agent::memory::init_global(&cwd.join(".pirs").join("memory.db")) {
+            eprintln!("[memory disabled: {e}]");
+        }
+    }
+    if pirs_agent::memory::global().is_some() {
         pirs_agent::memory::set_session(
             &session_path
                 .file_stem()

@@ -96,8 +96,10 @@ pub use office_write::{
 pub use read::ReadTool;
 pub use recall::RecallTool;
 pub use project::{
-    detect_native_checks, detect_profile, detect_toolchain_label, discover_packages,
-    ProjectProfile, ProjectTool,
+    detect_native_checks, detect_profile, detect_toolchain_label, detect_verify_from_profile,
+    discover_packages, format_verify_for_tool_result, is_post_edit_verify_tool,
+    post_edit_verify, post_edit_verify_enabled, post_edit_verify_for_path, preferred_verify_action,
+    rust_workspace_package, ProjectProfile, ProjectTool, VerifyOutcome,
 };
 pub use run_tests::RunTestsTool;
 pub use safety_profile::{
@@ -114,9 +116,13 @@ pub use checkpoint::{
     create_checkpoint, list_checkpoints, maybe_auto_checkpoint, restore_checkpoint, CheckpointTool,
 };
 pub use code_review::{
-    filter_precision, format_report_json, format_report_text, is_noise_path, partition_units,
-    review_tool_allowed, review_tool_diet, run_review, select_changed_files, Finding,
-    FindingSeverity, ReviewReport, ReviewSelectOpts, ReviewUnit, REVIEW_ALLOWED_TOOLS,
+    attach_finding_slices, build_rubric, decide_gate_action, enrich_units, filter_dismissed,
+    filter_precision, finding_dismiss_key, format_report_json, format_report_text,
+    format_reviewer_context, host_review_report, is_noise_path, is_safe_repo_rel_path,
+    load_dismissed_keys, merge_llm_verdicts, partition_units, plan_fingerprint, review_tool_allowed,
+    review_tool_diet, run_review, scan_added_line, select_changed_files, unit_content_hash,
+    unit_risk_score, Finding, FindingSeverity, GateAction, ReviewReport, ReviewRubric,
+    ReviewSelectOpts, ReviewUnit, HYSTERESIS_MS, LLM_RESIDUAL_RISK_THRESHOLD, REVIEW_ALLOWED_TOOLS,
     REVIEW_DENIED_TOOLS,
 };
 pub use doctor::{doctor_report, DoctorTool};
