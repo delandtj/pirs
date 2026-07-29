@@ -21,15 +21,19 @@ pub mod validate;
 
 pub use agent::{Agent, AgentError, QueueMode};
 pub use audit::{
-    audit_enabled, audit_listener, default_audit_path, wrap_emit, AuditLog,
+    audit_enabled, audit_listener, default_audit_path, is_secret_key_name, looks_like_secret_string,
+    redact_value, wrap_emit, AuditLog,
 };
 pub use control_pins::{
-    is_reminder_kind, preserve_control_pins, reminder_kind, strip_reminder_kind, wrap_reminder,
-    PROTECTED_KINDS,
+    enforce_tool_result_adjacency, is_reminder_kind, preserve_control_pins, reminder_kind,
+    strip_reminder_kind, wrap_reminder, PROTECTED_KINDS,
 };
 pub use events::{AgentEvent, Emit, Hooks, ToolResultPatch};
 pub use gate::GreenEvidence;
 pub use strategy::pin_plan_model;
+pub use agent_loop::{
+    looks_like_freeform_tool_text, validate_tool_call_payload, ToolCallData,
+};
 pub use thrash::{
     LoopDetectionTracker, MistakeTracker, ThrashGuard, ToolSignature,
 };

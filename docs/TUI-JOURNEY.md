@@ -99,14 +99,23 @@ Useful slash commands:
 | Command | Why |
 |---------|-----|
 | `/tour` | Show the first-run panel again |
-| `/plan` | Read-only explore (safe) |
-| `/act` | Allow writes + full tools |
+| `/autonomy plan\|edit\|full` | **One** tool-access knob (prefer this) |
+| `/plan` | Autonomy plan — read-only |
+| `/edit` | Autonomy edit — writes, no shell |
+| `/act` / `/yolo` | Autonomy full — all tools + no prompts |
 | `/model` | **Fuzzy model picker** (or `/model backend/id`) |
 | `/models refresh` | Pull provider catalogs into the picker |
 | `/stats` | Tokens + timing |
+| `/copy` | Copy last assistant reply to the system clipboard |
 | `/undo` | Rewind last user turn |
 | `/clear` | Clear the screen |
 | `/quit` | Exit |
+
+**Select & copy:** mouse capture is **off by default**, so you can drag-select
+chat text and copy with your terminal shortcut (usually Ctrl/Cmd+Shift+C or
+right-click). Wheel scroll needs `PIRS_TUI_MOUSE=1` (then use Shift+drag to
+select in most terminals). `/copy` yanks the last assistant message without
+selecting.
 
 Shell without the agent: `!cargo test` (records in context) or `!!cargo test`
 (no record).

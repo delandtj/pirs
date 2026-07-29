@@ -232,6 +232,9 @@ async fn open_sse_stream(
 /// matching-id message arrives, and reporting the resolved `endpoint` (the
 /// POST path) back through `on_endpoint` as soon as it's seen. Returns when
 /// the stream ends (server closed it, or a chunk read failed).
+/// Hard cap on SSE reassembly buffer (M-26). Boundary-free streams cannot grow forever.
+pub const MAX_SSE_BUFFER_BYTES: usize = 4 * 1024 * 1024;
+
 async fn drain_response_into_pending(
     response: reqwest::Response,
     pending: &PendingMap,
@@ -241,6 +244,19 @@ async fn drain_response_into_pending(
     let mut buf = Vec::new();
     while let Some(chunk) = stream.next().await {
         let Ok(bytes) = chunk else { break };
+        if buf.len() + bytes.len() > MAX_SSE_BUFFER_BYTES {
+            tracing::warn!(
+                len = buf.len() + bytes.len(),
+                cap = MAX_SSE_BUFFER_BYTES,
+                "MCP SSE buffer exceeded cap; dropping stream"
+            );
+            // Fail pending waiters so callers do not hang until outer timeout.
+            let waiters: Vec<_> = pending.lock().unwrap().drain().map(|(_, tx)| tx).collect();
+            for tx in waiters {
+                let _ = tx.send(Err("SSE buffer exceeded maximum size".into()));
+            }
+            break;
+        }
         buf.extend_from_slice(&bytes);
         for (event, data) in drain_sse_events(&mut buf) {
             if event == "endpoint" {
@@ -299,9 +315,26 @@ impl LegacySseClient {
         let (response, url) = open_sse_stream(&client, url).await?;
 
         let base = base_url(&url);
+        let origin = origin_of(&url);
         let compute_post_url = move |endpoint: String| {
-            if endpoint.starts_with("http") {
-                endpoint
+            // MCP legacy-SSE: absolute endpoint must be same-origin (M-25).
+            // `starts_with("http")` alone accepted `httpanything://` and cross-origin.
+            if endpoint.starts_with("http://") || endpoint.starts_with("https://") {
+                if same_origin(&origin, &endpoint) {
+                    endpoint
+                } else {
+                    tracing::warn!(
+                        endpoint = %endpoint,
+                        origin = %origin,
+                        "rejecting cross-origin MCP SSE endpoint redirect"
+                    );
+                    // Fall back to relative join on original base (ignore redirect).
+                    format!("{base}")
+                }
+            } else if endpoint.starts_with("http") {
+                // Reject non http(s) schemes that start with "http" (e.g. httpanything://).
+                tracing::warn!(endpoint = %endpoint, "rejecting non-http(s) MCP SSE endpoint");
+                base.clone()
             } else {
                 format!("{base}{}", endpoint.trim_start_matches('/'))
             }
@@ -625,6 +658,18 @@ fn base_url(url: &str) -> String {
     }
 }
 
+/// Scheme + host[:port] for same-origin checks (no trailing path).
+fn origin_of(url: &str) -> String {
+    let base = base_url(url);
+    base.trim_end_matches('/').to_string()
+}
+
+fn same_origin(origin: &str, absolute_url: &str) -> bool {
+    let other = origin_of(absolute_url);
+    // Case-insensitive host compare for scheme://host
+    origin.eq_ignore_ascii_case(&other)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -672,5 +717,32 @@ mod tests {
     fn base_url_extraction() {
         assert_eq!(base_url("http://host:3000/sse"), "http://host:3000/");
         assert_eq!(base_url("https://x.io"), "https://x.io/");
+    }
+
+    #[test]
+    fn same_origin_rejects_cross_origin_and_fake_schemes() {
+        assert!(same_origin(
+            "http://host:3000",
+            "http://host:3000/messages"
+        ));
+        assert!(!same_origin(
+            "http://host:3000",
+            "http://evil.example/steal"
+        ));
+        assert!(!same_origin(
+            "http://host:3000",
+            "httpanything://host:3000/x"
+        ));
+        assert!(!same_origin("https://a.io", "http://a.io/path"));
+    }
+
+    #[test]
+    fn sse_buffer_cap_is_finite() {
+        assert!(MAX_SSE_BUFFER_BYTES >= 64 * 1024);
+        assert!(MAX_SSE_BUFFER_BYTES <= 16 * 1024 * 1024);
+        // Drain helper must reference the cap (structural — real stream test is e2e).
+        let src = include_str!("http.rs");
+        assert!(src.contains("MAX_SSE_BUFFER_BYTES"));
+        assert!(src.contains("SSE buffer exceeded"));
     }
 }

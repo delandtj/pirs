@@ -45,7 +45,8 @@ Shipped in the capability upgrade pass (beyond Vibe parity):
 |------------|------|
 | Native audit log | `~/.pirs/audit.jsonl`, `audit_tail`, `PIRS_AUDIT` |
 | Conversation undo | `/undo`, `session_rewind`, snapshots each user turn |
-| LSP diagnostics | `lsp` action=`diagnostics` (+ hover/definition/refs) |
+| LSP awareness | `lsp`: definition/refs/hover/symbols/workspace_symbols/find_symbol/implementations/type_definition/call hierarchy/diagnostics; `rename_symbol` project-wide |
+| AST symbol edits | `ast_edit`: list_functions, replace body, insert before/after, rename, move (rs/py/ts/go) |
 | Blast radius 2-hop | `code_map` action=`blast` |
 | PR workflow | tool `pr` (status/diff/create/checks via git+gh) |
 | Doctor | `pirs --doctor`, tool `doctor` |
@@ -55,14 +56,17 @@ Shipped in the capability upgrade pass (beyond Vibe parity):
 | TUI slash parity | `/model` `/undo` `/doctor` `/audit` `/image` `/profile` `/voice`… |
 | Web UI | `pirs --serve` chat SPA |
 | Computer use | key + move + click + type + screenshot |
+| Office documents | `read` extracts docx/pptx/xlsx/pdf; **`office_document`** create/update OOXML |
+| Email/calendar | MCP connectors (`.mcp.json` / `~/.pirs/mcp.json`) — [mcp-email-calendar.md](mcp-email-calendar.md) |
+| CDP multi-page | `browser_cdp` open_page / list_pages / switch_page + status |
 
 Deferred (non-goals / different product class):
 
 - Full Textual-class chrome (path autocomplete widgets as a product)
-- MCP OAuth connector product depth
+- MCP OAuth connector product depth (connectors only)
 - Mistral browser sign-in / Mistral-only model lock-in
 - New messaging channels
-- Email/calendar product (planned later on MCP + life tools)
+- In-process Gmail/Outlook OAuth clients (use **MCP connectors**)
 
 **Rust vs Rhai:** hard profile denials, tools (`ask_user`, `todo`, `browser_cdp`), and gates stay Rust. Team taste lives in optional packs: `strict-plan.rhai` (extra plan denials), `session-discipline.rhai` (todo/ask_user steering), `browser-cdp-workflow.rhai` (CDP recipes). Packs may only **add** denials, never loosen Rust plan.
 
@@ -72,10 +76,12 @@ Deferred (non-goals / different product class):
 
 | Supported | Stubs only (no budget) | Never |
 |-----------|------------------------|--------|
-| CLI + **Telegram** | discord, slack, whatsapp, signal names | Full OpenClaw 20+ matrix |
+| CLI + **Telegram** | discord, slack, whatsapp, signal names (**thin — not production depth**) | Full OpenClaw 20+ matrix |
 | Pairing allowlist (fail closed) | — | Open bots without pairing |
 | Coding tools on gateway **opt-in** (`--gateway-code`) | — | Default RCE from chat |
 | Telegram single-instance flock | — | Concurrent long-poll on same bot |
+
+**Residual gaps:** schedule fires need an LLM key; pairing is allowlist ids (not pairing codes); mail/calendar via MCP only; no Skills Hub. See [PLAN-FORWARD.md](PLAN-FORWARD.md).
 
 ```bash
 pirs-claw pair add "$CHAT_ID"

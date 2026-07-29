@@ -44,6 +44,7 @@ pub mod browser;
 #[cfg(feature = "cdp")]
 pub mod browser_cdp;
 pub mod checkpoint;
+pub mod code_review;
 pub mod computer;
 pub mod doctor;
 pub mod edit;
@@ -54,8 +55,12 @@ pub mod fleet;
 pub mod git_tools;
 pub mod grep;
 pub mod job_tools;
+pub mod autonomy;
 pub mod permission_mode;
+pub mod tool_preset;
 pub mod ls;
+pub mod office;
+pub mod office_write;
 pub mod paths;
 pub mod pr_tools;
 pub mod project;
@@ -83,6 +88,11 @@ pub use edit_block::EditBlockTool;
 pub use find::FindTool;
 pub use grep::GrepTool;
 pub use ls::LsTool;
+pub use office::{extract_document, is_office_ext};
+pub use office_write::{
+    create_docx, create_pptx, create_xlsx, office_tools, update_docx, update_pptx, update_xlsx,
+    OfficeDocumentTool, SlideSpec,
+};
 pub use read::ReadTool;
 pub use recall::RecallTool;
 pub use project::{
@@ -103,14 +113,24 @@ pub use vision::vision_tools;
 pub use checkpoint::{
     create_checkpoint, list_checkpoints, maybe_auto_checkpoint, restore_checkpoint, CheckpointTool,
 };
+pub use code_review::{
+    filter_precision, format_report_json, format_report_text, is_noise_path, partition_units,
+    review_tool_allowed, review_tool_diet, run_review, select_changed_files, Finding,
+    FindingSeverity, ReviewReport, ReviewSelectOpts, ReviewUnit, REVIEW_ALLOWED_TOOLS,
+    REVIEW_DENIED_TOOLS,
+};
 pub use doctor::{doctor_report, DoctorTool};
 pub use fleet::fleet_tools;
 pub use git_tools::git_tools;
-pub use permission_mode::{
-    init_live_permission_mode, live_permission_hook, live_permission_mode, permission_deny_reason,
-    permission_deny_reason_with_args, permission_hook, required_mode_for_tool,
-    set_live_permission_mode, PermissionMode,
+pub use autonomy::{
+    apply_autonomy, autonomy_status_line, resolve_autonomy, Autonomy,
 };
+pub use permission_mode::{
+    apply_yolo_permission_default, init_live_permission_mode, live_permission_hook,
+    live_permission_mode, permission_deny_reason, permission_deny_reason_with_args, permission_hook,
+    required_mode_for_tool, set_live_permission_mode, with_live_permission_mode, PermissionMode,
+};
+pub use tool_preset::{apply_tool_preset, ToolPreset, ToolPresetConfig};
 pub use pr_tools::pr_tools;
 pub use research::research_tools;
 pub use session_rewind::{host_undo, snapshot as rewind_snapshot, RewindTool};
@@ -121,8 +141,8 @@ pub use worktree::{
 };
 pub use write::WriteTool;
 pub use work_context::{
-    current_work_context, install_work_context, load_named_context, work_context_summary,
-    WorkContext, WorkRoot,
+    clear_work_context, current_work_context, install_work_context, load_named_context,
+    work_context_summary, WorkContext, WorkRoot,
 };
 
 /// Session-aware tools (ask_user, todo) plus coding defaults.
@@ -143,6 +163,7 @@ pub fn default_tools_with_session(
         Arc::new(EditTool::new(cwd.clone())),
         Arc::new(EditBlockTool::new(cwd.clone())),
         Arc::new(WriteTool::new(cwd.clone())),
+        Arc::new(OfficeDocumentTool::new(cwd.clone())),
         Arc::new(GrepTool::new(cwd.clone())),
         Arc::new(FindTool::new(cwd.clone())),
         Arc::new(LsTool::new(cwd.clone())),

@@ -96,8 +96,16 @@ struct SessionState {
 
 pub async fn run(opts: AcpOptions) -> anyhow::Result<()> {
     let cwd = opts.cwd.clone();
+    // Resolve safety snapshot first; LLM client selection reads `safety_cfg.provider`.
+    let safety_cfg = crate::runtime_safety::SafetyConfig::from_resolved(
+        cwd.clone(),
+        &opts.approval,
+        &opts.agent_profile,
+        opts.permission_mode.as_deref(),
+        &opts.provider,
+    );
     let provider: Arc<dyn pirs_ai::LlmProvider> =
-        if crate::runtime_safety::provider_is_anthropic(&opts.provider) {
+        if crate::runtime_safety::provider_is_anthropic(&safety_cfg.provider) {
             Arc::new(
                 pirs_ai::AnthropicClient::new(opts.base_url.clone())
                     .with_max_retries(opts.max_retries),
@@ -126,13 +134,6 @@ pub async fn run(opts: AcpOptions) -> anyhow::Result<()> {
     let session_id_slot: Arc<Mutex<String>> = Arc::new(Mutex::new(String::new()));
 
     let mut tools: Vec<Arc<dyn AgentTool>> = pirs_tools::default_tools(cwd.clone());
-    let safety_cfg = crate::runtime_safety::SafetyConfig::from_resolved(
-        cwd.clone(),
-        &opts.approval,
-        &opts.agent_profile,
-        opts.permission_mode.as_deref(),
-        &opts.provider,
-    );
 
     let acp_perm = acp_permission_hook(
         Arc::clone(&pending),
@@ -141,6 +142,7 @@ pub async fn run(opts: AcpOptions) -> anyhow::Result<()> {
         Arc::clone(&session_id_slot),
     );
 
+    pirs_rhai::register_core_host_apis();
     let mut host = pirs_rhai::ExtensionHost::new();
     let policy_slot: std::sync::Arc<
         std::sync::Mutex<
@@ -161,6 +163,12 @@ pub async fn run(opts: AcpOptions) -> anyhow::Result<()> {
         Arc::clone(&policy_slot),
         Arc::new(Mutex::new(pirs_ai::Usage::default())),
     ));
+    // Pack set from built-in `default` profile (`packs: "*"`).
+    if let Ok(p) = pirs_rhai::discover::resolve_pack_profile(None, &cwd) {
+        pirs_rhai::weak_packs::load_profile_packs(&mut host, p.packs.as_deref());
+    } else {
+        pirs_rhai::weak_packs::load_into(&mut host);
+    }
     host.load_default_dirs(&cwd);
     for err in &host.load_errors {
         eprintln!("[extension error] {err}");
@@ -583,7 +591,8 @@ fn extract_prompt_message(params: &Value) -> Message {
     }
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
+/// Test helper: flatten a session/prompt params blob to plain text.
+#[cfg(test)]
 fn extract_prompt_text(params: &Value) -> String {
     match extract_prompt_message(params) {
         Message::User(u) => match u.content {

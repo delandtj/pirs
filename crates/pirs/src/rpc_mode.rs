@@ -51,9 +51,17 @@ enum Cmd {
 
 pub async fn run(opts: RpcOptions) -> anyhow::Result<()> {
     let cwd = &opts.cwd;
-    // Use resolved CLI provider (not env-only) so `pirs --mode rpc --provider anthropic` works.
+    // Resolve safety snapshot first; provider client selection consumes
+    // `safety_cfg.provider` (not a second ad-hoc read of opts).
+    let safety_cfg = crate::runtime_safety::SafetyConfig::from_resolved(
+        cwd.clone(),
+        &opts.approval,
+        &opts.agent_profile,
+        opts.permission_mode.as_deref(),
+        &opts.provider,
+    );
     let provider: std::sync::Arc<dyn pirs_ai::LlmProvider> =
-        if crate::runtime_safety::provider_is_anthropic(&opts.provider) {
+        if crate::runtime_safety::provider_is_anthropic(&safety_cfg.provider) {
             std::sync::Arc::new(
                 pirs_ai::AnthropicClient::new(opts.base_url.clone())
                     .with_max_retries(opts.max_retries),
@@ -66,14 +74,8 @@ pub async fn run(opts: RpcOptions) -> anyhow::Result<()> {
         };
 
     let mut tools: Vec<Arc<dyn AgentTool>> = pirs_tools::default_tools(cwd.clone());
-    let safety_cfg = crate::runtime_safety::SafetyConfig::from_resolved(
-        cwd.clone(),
-        &opts.approval,
-        &opts.agent_profile,
-        opts.permission_mode.as_deref(),
-        &opts.provider,
-    );
 
+    pirs_rhai::register_core_host_apis();
     let mut host = pirs_rhai::ExtensionHost::new();
     let policy_slot: std::sync::Arc<
         std::sync::Mutex<
@@ -95,6 +97,11 @@ pub async fn run(opts: RpcOptions) -> anyhow::Result<()> {
         std::sync::Arc::clone(&policy_slot),
         std::sync::Arc::new(std::sync::Mutex::new(pirs_ai::Usage::default())),
     ));
+    if let Ok(p) = pirs_rhai::discover::resolve_pack_profile(None, cwd) {
+        pirs_rhai::weak_packs::load_profile_packs(&mut host, p.packs.as_deref());
+    } else {
+        pirs_rhai::weak_packs::load_into(&mut host);
+    }
     host.load_default_dirs(cwd);
     for err in &host.load_errors {
         eprintln!("[extension error] {err}");

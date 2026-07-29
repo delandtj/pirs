@@ -61,7 +61,11 @@ pub fn build_system_prompt_with_map(
     }
     prompt.push_str(
         "- Prefer the `project` tool for test/lint/typecheck/build/format when available; \
-         use bash for one-off git/ops commands.\n",
+         use bash for one-off git/ops commands.\n\
+        - **Office files** (.docx .pptx .xlsx .pdf .odt …): always use `read` — it extracts \
+         text (never raw ZIP/binary). To create/edit, prefer the `office_document` tool \
+         (create/update with text, rows, or slides). For layout-heavy work, open skill \
+         `office-documents` and use python-docx / openpyxl / python-pptx via bash.\n",
     );
 
     if weak {
@@ -98,6 +102,11 @@ pub fn build_system_prompt_with_map(
                 prompt.push('\n');
             }
         }
+    }
+
+    // Live harness features (autonomy, strategy, packs, caps) — not only tools.
+    if let Some(rt) = crate::runtime_features::live() {
+        prompt.push_str(&rt.format_llm());
     }
 
     prompt

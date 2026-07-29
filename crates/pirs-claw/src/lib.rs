@@ -373,6 +373,8 @@ impl ScheduleStore {
                 j.last_run = Some(now);
                 j.last_status = Some("ok".into());
                 j.last_error = None;
+                // Successful fire clears the fail streak (Hermes-class recoverability).
+                j.fail_count = 0;
                 if j.cron.is_some() {
                     j.next_fire = next_fire_for_job(j, now).unwrap_or(now + 60);
                 } else if j.every_secs == 0 {
@@ -386,7 +388,11 @@ impl ScheduleStore {
         Ok(())
     }
 
-    /// Record a failed fire attempt without advancing `next_fire` (stays due for retry).
+    /// Record a failed fire attempt.
+    ///
+    /// After repeated failures, advance `next_fire` with exponential backoff
+    /// (or disable one-shots) so a broken deliver target does not burn a full
+    /// LLM chat every 60 s forever (review M-29 / prioritized #8).
     pub fn mark_failed(&self, id: &str, now: u64, err: &str) -> anyhow::Result<()> {
         let mut f = self.read()?;
         for j in &mut f.jobs {
@@ -395,6 +401,26 @@ impl ScheduleStore {
                 j.last_status = Some("error".into());
                 j.last_error = Some(truncate_err(err, 500));
                 j.fail_count = j.fail_count.saturating_add(1);
+                // Backoff after 3+ consecutive failures.
+                if j.fail_count >= 3 {
+                    let shift = (j.fail_count - 2).min(8); // 2^1 .. 2^8
+                    let base = if j.every_secs > 0 {
+                        j.every_secs
+                    } else if j.cron.is_some() {
+                        300 // 5m for cron
+                    } else {
+                        600 // one-shot: wait 10m then disable on next threshold
+                    };
+                    let backoff = base.saturating_mul(1u64 << shift).min(24 * 3600);
+                    j.next_fire = now.saturating_add(backoff.max(60));
+                    if j.every_secs == 0 && j.cron.is_none() && j.fail_count >= 5 {
+                        j.enabled = false;
+                        j.last_error = Some(truncate_err(
+                            &format!("{err}; disabled after {} consecutive failures", j.fail_count),
+                            500,
+                        ));
+                    }
+                }
             }
         }
         self.write(&f)?;
@@ -411,6 +437,16 @@ impl ScheduleStore {
             .collect();
         jobs.sort_by_key(|j| j.next_fire);
         Ok(jobs.into_iter().next())
+    }
+
+    /// Human status lines for doctor/`pirs-claw status` (no secrets).
+    pub fn status_lines(&self, now: u64) -> anyhow::Result<Vec<String>> {
+        Ok(schedule_status_lines(
+            &self.list()?,
+            self.next_due()?,
+            now,
+            &self.path,
+        ))
     }
 
     /// After long downtime, skip overdue recurring jobs to the next future fire
@@ -456,6 +492,47 @@ impl ScheduleStore {
     }
 }
 
+/// Pure schedule summary for status/doctor (testable without Telegram).
+pub fn schedule_status_lines(
+    jobs: &[ScheduleEntry],
+    next: Option<ScheduleEntry>,
+    now: u64,
+    path: &std::path::Path,
+) -> Vec<String> {
+    let mut lines = Vec::new();
+    lines.push(format!(
+        "schedule: {} job(s) at {}",
+        jobs.len(),
+        path.display()
+    ));
+    if let Some(next) = next {
+        let in_secs = next.next_fire.saturating_sub(now);
+        lines.push(format!(
+            "  next_due: {} in {}s (next_fire={})",
+            next.name.as_deref().unwrap_or(&next.id),
+            in_secs,
+            next.next_fire
+        ));
+    } else if jobs.is_empty() {
+        lines.push("  next_due: (none)".into());
+    }
+    for j in jobs.iter().take(8) {
+        lines.push(format!(
+            "  {} enabled={} status={:?} fails={} next={}",
+            j.name.as_deref().unwrap_or(&j.id),
+            j.enabled,
+            j.last_status,
+            j.fail_count,
+            j.next_fire
+        ));
+    }
+    if jobs.len() > 8 {
+        lines.push(format!("  … +{} more", jobs.len() - 8));
+    }
+    lines.push("  note: schedule fires require an LLM API key for chat body".into());
+    lines
+}
+
 /// Compute next fire for a job after `after` (unix secs).
 fn next_fire_for_job(j: &ScheduleEntry, after: u64) -> anyhow::Result<u64> {
     if let Some(ref c) = j.cron {
@@ -474,7 +551,9 @@ pub fn parse_channel_list(s: &str) -> anyhow::Result<Vec<String>> {
         anyhow::bail!("empty channel list");
     }
     if s.eq_ignore_ascii_case("all") {
-        return Ok(GATEWAY_CHANNELS.iter().map(|c| (*c).to_string()).collect());
+        let all: Vec<String> = GATEWAY_CHANNELS.iter().map(|c| (*c).to_string()).collect();
+        warn_stub_channels(&all);
+        return Ok(all);
     }
     let mut out = Vec::new();
     for part in s.split(',') {
@@ -495,7 +574,20 @@ pub fn parse_channel_list(s: &str) -> anyhow::Result<Vec<String>> {
     if out.is_empty() {
         anyhow::bail!("empty channel list");
     }
+    warn_stub_channels(&out);
     Ok(out)
+}
+
+fn warn_stub_channels(channels: &[String]) {
+    for ch in channels {
+        let depth = channel_depth_label(ch);
+        if depth.starts_with("stub") {
+            eprintln!(
+                "[pirs-claw] channel {ch}: {depth} — Telegram is the production spine; \
+                 other channels are best-effort stubs"
+            );
+        }
+    }
 }
 
 pub fn default_state_dir() -> PathBuf {
@@ -570,9 +662,19 @@ pub fn require_llm_key(key: Option<&str>) -> anyhow::Result<()> {
         Ok(())
     } else {
         anyhow::bail!(
-            "no API key for chat: set DASHSCOPE_API_KEY, DEEPSEEK_API_KEY, OPENROUTER_API_KEY, \
-             or OPENAI_API_KEY (e.g. source ~/.pirs/secrets.env)"
+            "no API key for chat (schedule fires and chat both need a model key): \
+             set DASHSCOPE_API_KEY, DEEPSEEK_API_KEY, OPENROUTER_API_KEY, or OPENAI_API_KEY \
+             (e.g. source ~/.pirs/secrets.env). See docs/PLAN-FORWARD.md residual gaps."
         )
+    }
+}
+
+/// Channels that are product spines vs stubs (for serve/status honesty).
+pub fn channel_depth_label(channel: &str) -> &'static str {
+    match channel {
+        "telegram" | "cli" => "spine",
+        "discord" | "slack" | "whatsapp" | "signal" => "stub/thin (not production depth)",
+        _ => "unknown",
     }
 }
 
@@ -662,6 +764,137 @@ mod tests {
     }
 
     #[test]
+    fn schedule_fail_count_increments_success_clears_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ScheduleStore::open(dir.path().join("schedule.json")).unwrap();
+        let job = store.add("pulse", 60, 0).unwrap();
+        let now = now_secs() + 1;
+        store.mark_failed(&job.id, now, "first").unwrap();
+        store.mark_failed(&job.id, now + 1, "second failure is longer than needed").unwrap();
+        let j = store.find(&job.id).unwrap().unwrap();
+        assert_eq!(j.fail_count, 2);
+        assert_eq!(j.last_status.as_deref(), Some("error"));
+        assert!(j.last_error.as_deref().unwrap().contains("second"));
+        // Success clears last_error, sets ok, and resets fail streak.
+        store.mark_fired(&job.id, now + 2).unwrap();
+        let j = store.find(&job.id).unwrap().unwrap();
+        assert_eq!(j.last_status.as_deref(), Some("ok"));
+        assert!(j.last_error.is_none());
+        assert_eq!(j.fail_count, 0);
+        // Recurring advanced next_fire.
+        assert!(j.next_fire > now);
+    }
+
+    #[test]
+    fn schedule_mark_failed_backoff_after_three() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ScheduleStore::open(dir.path().join("schedule.json")).unwrap();
+        let job = store.add("pulse", 60, 0).unwrap();
+        let now = now_secs() + 1;
+        store.mark_failed(&job.id, now, "1").unwrap();
+        store.mark_failed(&job.id, now, "2").unwrap();
+        // Still due after 2 fails.
+        assert_eq!(store.due(now).unwrap().len(), 1);
+        store.mark_failed(&job.id, now, "3").unwrap();
+        let j = store.find(&job.id).unwrap().unwrap();
+        assert_eq!(j.fail_count, 3);
+        assert!(
+            j.next_fire > now,
+            "after 3 fails next_fire must advance, got {}",
+            j.next_fire
+        );
+        // Not immediately due again.
+        assert!(store.due(now).unwrap().is_empty());
+    }
+
+
+    #[test]
+    fn schedule_status_lines_show_fail_and_llm_note() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("schedule.json");
+        let store = ScheduleStore::open(&path).unwrap();
+        let now = 1_700_000_000u64;
+        let job = store.add("hello", 60, 0).unwrap();
+        store.mark_failed(&job.id, now, "boom").unwrap();
+        let j = store.find(&job.id).unwrap().unwrap();
+        let lines = schedule_status_lines(std::slice::from_ref(&j), Some(j.clone()), now, &path);
+        let text = lines.join("\n");
+        assert!(text.contains("schedule: 1 job"));
+        assert!(text.contains("fails=1"));
+        assert!(text.contains("error") || text.contains("status="));
+        assert!(text.contains("require an LLM API key"));
+        // Via store helper too
+        let via = store.status_lines(now).unwrap().join("\n");
+        assert!(via.contains("fails=1"));
+        assert!(via.contains("LLM API key"));
+    }
+
+    #[test]
+    fn schedule_fire_uses_timeout_on_spawn_path() {
+        // Structural: fire_schedule_job must use tokio timeout (M-28).
+        // Lives in bin_helpers after the main.rs split.
+        let src = concat!(
+    include_str!("main.rs"),
+    include_str!("bin_helpers/mod.rs"),
+    include_str!("bin_helpers/schedule_fire.rs"),
+    include_str!("bin_helpers/gateway_msg.rs"),
+    include_str!("bin_helpers/chat.rs"),
+    include_str!("bin_helpers/code.rs"),
+    include_str!("bin_helpers/tools.rs"),
+    include_str!("bin_helpers/status.rs"),
+);
+        assert!(src.contains("PIRS_CLAW_SCHEDULE_TIMEOUT_SECS") || src.contains("timeout_secs"));
+        assert!(src.contains("tokio::time::timeout"));
+        assert!(src.contains("start_kill") || src.contains("kill_on_drop"));
+    }
+
+        #[test]
+    fn session_load_skips_corrupt_lines() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = SessionStore::open_for(dir.path(), SessionId::cli_local()).unwrap();
+        std::fs::write(
+            s.path(),
+            r#"{"ts":1,"role":"user","text":"hi"}
+not json
+{"ts":2,"role":"assistant","text":"yo"}
+"#,
+        )
+        .unwrap();
+        let lines = s.load().unwrap();
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0].text, "hi");
+        assert_eq!(lines[1].text, "yo");
+    }
+
+    #[test]
+    fn schedule_list_exposes_fire_fail_fields() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ScheduleStore::open(dir.path().join("schedule.json")).unwrap();
+        let job = store
+            .add_with_deliver(
+                "brief",
+                0,
+                0,
+                DeliverTarget::Telegram {
+                    chat_id: "99".into(),
+                },
+            )
+            .unwrap();
+        store.mark_failed(&job.id, now_secs(), "send failed").unwrap();
+        let listed = store.list().unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].last_status.as_deref(), Some("error"));
+        assert_eq!(listed[0].fail_count, 1);
+        assert!(listed[0].last_error.as_ref().unwrap().contains("send failed"));
+        assert_eq!(
+            listed[0].deliver,
+            DeliverTarget::Telegram {
+                chat_id: "99".into()
+            }
+        );
+    }
+
+    #[test]
     fn schedule_corrupt_read_fails_closed() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("schedule.json");
@@ -747,6 +980,18 @@ mod tests {
     fn require_llm_key_fails_closed() {
         assert!(require_llm_key(None).is_err());
         assert!(require_llm_key(Some("sk")).is_ok());
+        let err = require_llm_key(None).unwrap_err().to_string();
+        assert!(
+            err.contains("schedule fires") || err.contains("API key"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn channel_depth_labels_spine_vs_stub() {
+        assert_eq!(channel_depth_label("telegram"), "spine");
+        assert!(channel_depth_label("discord").starts_with("stub"));
+        assert!(channel_depth_label("slack").starts_with("stub"));
     }
 
     #[test]

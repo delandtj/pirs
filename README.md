@@ -17,7 +17,7 @@ Status: **alpha**. The core is ported and tested (150+ tests); Google provider a
 
 Providers: **OpenAI-compatible** (`--provider openai`, `OPENAI_API_KEY`, `OPENAI_BASE_URL`) and **Anthropic** (`--provider anthropic`, `ANTHROPIC_API_KEY`) — both with streaming, tool calling, retries, and thinking-block support.
 
-UI: `--mode tui` (ratatui agent console: first-run tour, slash completion, tool groups, mode-colored composer, approvals, steer-by-typing — see [docs/TUI-JOURNEY.md](docs/TUI-JOURNEY.md)) alongside the plain REPL (default), `--mode rpc` (headless JSONL), and `--mode acp` (Agent Client Protocol, for editors that embed agents directly).
+UI: `--mode tui` (ratatui agent console: first-run tour, slash completion, tool groups, mode-colored composer, approvals, steer-by-typing — see [docs/TUI-JOURNEY.md](docs/TUI-JOURNEY.md)) alongside the plain REPL (default), `--mode web` / `--serve` (browser UI on localhost — full tools/packs/MCP), `--mode rpc` (headless JSONL), and `--mode acp` (Agent Client Protocol, for editors that embed agents directly).
 
 Runtime features: auto-compaction with `/compact`, approval modes (`--approval auto|ask|yolo`, `/approval`), background jobs (`bash`/`delegate` with `background: true`, managed via `jobs`/`job_output`/`job_kill`/`job_steer`), goal support (`goal.rhai` pack), multi-model delegation (`delegate` with `model` override), token+cache accounting (`/usage`), flight recorder (`--trace` / `--trace=PATH` → JSONL under `~/.pirs/traces/` with agent events + strategy phase boundaries; same schema as `pirs-bench --trace`).
 
@@ -29,6 +29,7 @@ export OPENAI_API_KEY=...            # or --api-key; OPENAI_BASE_URL for compati
 
 ./target/release/pirs                          # interactive REPL
 ./target/release/pirs --mode tui               # polished agent console (recommended)
+./target/release/pirs --mode web               # browser UI (full tools/packs; or --serve)
 ./target/release/pirs "fix the failing test"   # one-shot
 
 # multi-repo work context (one agent, several roots)
@@ -50,7 +51,7 @@ pirs --mode tui          # first launch shows Getting started
 
 REPL / TUI slash: `/tour`, `/model`, `/plan`, `/act`, `/undo`, `/doctor`, `/audit`, `/image <path>`, `/profile`, `/compact`, `/help`, `/quit`; `!cmd` runs a local command and records it in context (`!!cmd` skips recording). Type while the agent is working to steer it. Sessions persist as JSONL under `~/.pirs/sessions/` (`--resume`). Runtime diagnostics: `pirs --doctor`. Action audit: `~/.pirs/audit.jsonl` (disable with `PIRS_AUDIT=0`).
 
-**Strategies (product set):** `monolithic` (one growing loop on `--model`), `plan-exec` (read-only plan → fresh exec), `plan-critic-exec` / alias `plan-exec-critic` (plan → critic → exec). **Strong plan / weak exec:** `--model <cheap> --plan-model <strong> --strategy plan-exec` (or `plan-critic-exec`) — planning (and critique) run on `--plan-model`, the executor keeps `--model`.
+**Strategies (product set):** `monolithic` (one growing loop on `--model`), `plan-exec` (read-only plan → fresh exec), `plan-critic-exec` / alias `plan-exec-critic` (plan → critic → exec). **Strong plan / weak exec:** `--model <cheap> --plan-model <strong> --strategy plan-exec` (or `plan-critic-exec`) — planning (and critique) run on `--plan-model`, the executor keeps `--model`. Measured results and caveats: [docs/hybrid-model-economics.md](docs/hybrid-model-economics.md).
 
 ### Multi-backend models (pin + portable)
 
@@ -94,7 +95,7 @@ pirs --model openrouter-work/deepseek/deepseek-v4-flash "…"
 Optional `[[models]]` overrides/adds **portable** names (ordered `serve` lists).
 Project `.pirs/config.toml` backends load only if trusted (`pirs trust`).
 
-Hardening flags: `--tool-diet`, `--sequential`, `--no-compaction` / `--context-window N`, `--max-retries N`. **`--weak`**: tool-diet + sequential + retries≥3 + default strategy `plan-exec` (one-shot) + bundled packs (`weak-model` → `context-janitor` → `env-doctor` → `goal`) + larger **repo_map** + **auto-verify** when a test ecosystem is detected. Pair with `--plan-model` for multi-model. **`edit_block`** accepts SEARCH/REPLACE. `delegate` supports a per-subagent `model` override. Auto-compaction summarizes old history. `extensions/weak-model.rhai` adds loop/thrash/stop-gate/plan pins; the host restores protected control pins if a context rewrite drops them.
+Hardening flags: `--tool-diet`, `--sequential`, `--no-compaction` / `--context-window N`, `--max-retries N`. **Profiles** select extension packs: built-in `default` (`packs: "*"`) loads the full catalog; custom profiles live in `.pirs/profiles/<name>.rhai` (see `extensions/README.md`). Opt out with `--no-extensions`. **`--weak`**: tool-diet + sequential + retries≥3 + default strategy `plan-exec` (one-shot) + larger **repo_map** + **auto-verify** when a test ecosystem is detected (packs stay on `default`). Pair with `--plan-model` for multi-model. **`edit_block`** accepts SEARCH/REPLACE. `delegate` supports a per-subagent `model` override. Auto-compaction summarizes old history. `extensions/weak-model.rhai` adds loop/thrash/stop-gate/plan pins; the host restores protected control pins if a context rewrite drops them.
 
 ## Extensions (rhai)
 
@@ -156,7 +157,7 @@ Shipped packs in `extensions/`:
 
 Loop features: `--cascade <draft_model>` drafts each turn on a cheap model and escalates only when the judge rejects it; `spawn_subagent(task, model, tag)` + `inbox()` let scripts run background sub-agents.
 
-Code graph (`--no-graph` to disable): tree-sitter index of the repo (rust/py/ts/go) powering `code_map` (definitions/callers/callees/top/blast — much cheaper than grep+read), `ast_edit` (replace_function_body/rename_symbol/move_function at symbol level), blast-radius notes appended to edit/write results, and a shared (path,mtime) read cache across main and sub-agents. Rollback snapshots are also tagged as git refs (`refs/pirs/turn-N`).
+Code graph (`--no-graph` to disable): tree-sitter index of the repo (rust/py/ts/go) powering `code_map` (definitions/callers/callees/top/blast — much cheaper than grep+read), `ast_edit` (list_functions / replace_function_body / insert_before|after_function / rename_symbol / move_function — multi-lang symbol edits with parse rollback), blast-radius notes appended to edit/write results, and a shared (path,mtime) read cache across main and sub-agents. LSP tool (`lsp`, when rust-analyzer/tsserver/pyright/gopls on PATH): definition, references, hover, symbols, workspace_symbols, find_symbol (name→position), implementations, type_definition, call hierarchy (incoming/outgoing), diagnostics; `rename_symbol` for project-wide renames. Rollback snapshots are also tagged as git refs (`refs/pirs/turn-N`).
 
 Scripts can also spawn fresh-context sub-agents themselves: `run_subagent(task, model?)`.
 
@@ -288,7 +289,7 @@ pirs-orchestrator stop <id>
 | `pirs-agent` | agent loop, tool execution, hooks, events, steering/follow-up queues |
 | `pirs-tools` | `bash`, `read`, `edit`, `write`, `grep`, `find`, `ls` |
 | `pirs-rhai` | rhai extension host: script tools, tool policy, loop hooks |
-| `pirs` | CLI (`--mode repl\|tui\|rpc\|acp`) |
+| `pirs` | CLI (`--mode repl\|tui\|web\|rpc\|acp`) |
 | `pirs-mcp` | MCP stdio client: JSON-RPC lifecycle, `mcp_*` tool adapter |
 | `pirs-orchestrator` | daemon + CLI for spawning/managing headless instances |
 

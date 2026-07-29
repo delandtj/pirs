@@ -1,11 +1,13 @@
 # pirs product roadmap
 
-**As of:** 2026-07-21 (capability upgrade pass)  
-**Remote:** local `main` **ahead of `origin/main`** (unpushed) — publish is ops.
+**As of:** 2026-07-25 (plan-forward Phases 0–2)  
+**Remote:** local `main` may be **ahead of `origin/main`** — publish is an explicit ops decision (see `docs/PLAN-FORWARD.md`).
 
-**North star (current):** coding harness + personal agent **Yes** on A1–A8 / B1–B7 spines.  
+**North star (current):** coding harness (`pirs`) + **Telegram-first** personal agent (`pirs-claw`) on A1–A8 / B1–B7 spines.  
 **Not now:** more messaging channels, Skills Hub, desktop, Modal/Daytona, OpenClaw zoo.  
-**Later integrations:** email, calendar (connectors on top of MCP + life tools).
+**Email/calendar:** via MCP connectors only (no in-process OAuth).  
+**Channel stubs:** Discord / Slack / WhatsApp / Signal are **thin/named only** — not production depth.  
+**Plan forward:** [PLAN-FORWARD.md](PLAN-FORWARD.md).
 
 ### Capability matrix (harness + shared core)
 
@@ -13,14 +15,14 @@
 |----|------------|--------|-----|
 | **A1** | Show diffs / interrupt | **Yes** | `edit`/`write` unified diffs in UI+audit; Ctrl-C cancel; TUI Esc |
 | **A2** | Audit log + undo/rewind | **Yes** | native `~/.pirs/audit.jsonl` (`PIRS_AUDIT`); `audit_tail`; `/undo` + `session_rewind` |
-| **A3** | LSP types / diagnostics / callers | **Yes** | `lsp` action=`diagnostics`/`hover`/…; `code_map` blast second-hop |
+| **A3** | LSP types / diagnostics / callers | **Yes** | `lsp`: workspace_symbols, find_symbol, impls, type_def, call hierarchy, diagnostics/hover/def/refs; `ast_edit` multi-lang; `code_map` blast |
 | **A5** | TUI / ACP / slash / images | **Yes** | expanded slash (`/undo` `/doctor` `/audit` `/image`…); ACP image+fs; `/voice` foothold |
 | **A6** | PR + multi-agent fleets | **Yes** | `pr` tool (gh); `fleet` + `pirs-orchestrator`; `delegate` subagents |
 | **A8** | Safety / errors / MCP / doctor | **Yes** | profiles+ask+todo+worktree; MCP load; `pirs --doctor` + tool `doctor` |
 | **B1** | Web app | **Yes** | `pirs --serve` polished SPA (SSE chat, auth, drag-drop note) |
 | **B2** | Long-term memory of user | **Strong** | `soul.md` inject + learn durable extract + FTS/semantic recall |
 | **B3** | Background research | **Yes** | `research` multi-page digest → `.pirs/research/` |
-| **B4** | Browse/click + computer use | **Yes** | `browser_cdp` click/type; CUA screenshot/click/type/key/move (`PIRS_COMPUTER_USE=1`) |
+| **B4** | Browse/click + computer use | **Yes** | `browser_cdp` multi-page (open/list/switch) + click/type; CUA (`PIRS_COMPUTER_USE=1`) |
 | **B5** | Improves over time | **Yes** | learn crystallize + improve skill + soul merge |
 | **B6** | Self-write skills from experience | **Yes** | `maybe_crystallize_skill` / skill-crystallizer pack |
 | **B7** | Status / doctor | **Yes** | `pirs --doctor`, tool `doctor`, `pirs-claw status` |
@@ -33,7 +35,10 @@
 | unit libs tools/agent | **109** ok |
 | Capability WIP | audit, diffs, LSP diagnostics, blast 2-hop, doctor, PR, research, fleet, ACP fs/image, TUI slash |
 
-**Still later:** live TUI mic (voice foothold documents claw STT path); email/calendar connectors; CDP multi-tab product polish; publish origin.
+**Still later:** live TUI mic productization; live provider OAuth depth for mail/calendar (MCP remains the path); optional publish to origin.
+
+**Shipped:** `office_document`; MCP email/calendar recipe + mock; schedule fire/fail + timeout; CDP multi-page; doctor honesty probes; audit secret-key redaction.  
+**Viability:** see [VIABILITY-VS-HERMES-OPENCLAW.md](VIABILITY-VS-HERMES-OPENCLAW.md) and `scripts/viability-smoke.sh`.
 
 ---
 
@@ -148,6 +153,14 @@ No new channels. Work is **internals first**, then UX polish on the same surface
 | Observability | Traces/session stats already started — make them default-useful |
 | Security review pass | Pairing, flock, SSRF, path containment, gateway-code opt-in |
 
+### Residual gaps (match code)
+
+1. MCP-only email/calendar — no first-party OAuth product.  
+2. Discord/Slack/WhatsApp/Signal — stubs/thin, not production.  
+3. No Skills Hub.  
+4. Schedule fires require an LLM key for the chat body.  
+5. Pairing is allowlist peer ids, not OpenClaw-style pairing codes.  
+
 ### Explicitly deferred (do not start)
 
 - Discord / Slack / any second channel productization  
@@ -156,6 +169,7 @@ No new channels. Work is **internals first**, then UX polish on the same surface
 - Desktop app  
 - Hermes CUA permission product / multi-tab browser product  
 - Full Honcho dialectic  
+- OpenClaw 20+ channel matrix
 
 ---
 

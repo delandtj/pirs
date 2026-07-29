@@ -34,6 +34,11 @@ Legend: **Spine** = production-usable path · **Stub** = thin · **Skip** = inte
 | Outbound attachments | **Spine** | `attach_file` + Telegram sendDocument |
 | Subagents / multi-model coding | **Spine / moat** | strategies, weak, graph, bench |
 | Runtime status | **Spine** | `pirs-claw status` |
+| Office create/edit | **Spine** | `office_document` + `read` extract |
+| Email/calendar | **Spine** (MCP) | connectors via `.mcp.json` / `~/.pirs/mcp.json` |
+| CDP multi-page | **Spine** | open_page / list_pages / switch_page |
+
+Viability matrix vs Hermes/OpenClaw: [VIABILITY-VS-HERMES-OPENCLAW.md](VIABILITY-VS-HERMES-OPENCLAW.md).
 
 ## CLI
 
@@ -86,13 +91,19 @@ Tool actions (JSON args for the agent tool `browser_cdp`):
 | action | fields |
 |--------|--------|
 | `connect` | optional `url` (CDP HTTP endpoint) |
-| `goto` | `url` |
+| `goto` | `url` (active page) |
 | `content` | optional `max_chars` |
 | `click` | `selector` |
 | `type` | `text`, optional `selector` |
 | `eval` | `expression` (JS) |
 | `screenshot` | optional `path` (default `.pirs/cdp-shot.png`) |
-| `status` / `close` | — |
+| `open_page` | optional `url` (new tab; becomes active) |
+| `list_pages` | — |
+| `switch_page` | `page` = `p1` / index |
+| `status` / `close` | connection + active page honesty |
+
+Office: `read` extracts OOXML/PDF; **`office_document`** creates/updates `.docx`/`.xlsx`/`.pptx`.  
+Email/calendar: MCP connectors — [mcp-email-calendar.md](mcp-email-calendar.md).
 
 Feature: `pirs-tools` / `pirs-claw` default **`cdp`**. Build without: `--no-default-features`.
 
