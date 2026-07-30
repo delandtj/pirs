@@ -451,21 +451,39 @@ fn sandbox_egress_allowlist_permits_listed_domain_and_blocks_others() {
     // Proves the actual egress-allowlisting mechanism end to end: a listed
     // domain gets a real response through the proxy, an unlisted one is
     // rejected, and the result says which sandbox mode actually ran. Skips
-    // (not fails) if docker or curl aren't available in this environment,
-    // since that's an environment fact the pack's own logic already
-    // surfaces as a loud, actionable message rather than a silent skip.
-    let has = |cmd: &str| {
-        std::process::Command::new("sh")
-            .args(["-c", &format!("command -v {cmd}")])
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false)
+    // (not fails) when this environment cannot run it, since that's an
+    // environment fact rather than a defect in the pack.
+    let run = |cmd: &str| -> Option<String> {
+        let out = std::process::Command::new("sh")
+            .args(["-c", cmd])
+            .output()
+            .ok()?;
+        out.status
+            .success()
+            .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
     };
-    if !has("docker") {
-        eprintln!("skipping: docker not on PATH in this environment");
-        return;
+    // Mirrors container_engine() in sandbox.rhai: probe the daemon, not the
+    // binary. A docker CLI with an unreachable daemon is normal on a podman box.
+    if run("docker info").is_none() {
+        if run("podman info").is_none() {
+            eprintln!(
+                "skipping: no usable container engine (no docker or podman daemon reachable)"
+            );
+            return;
+        }
+        // Rootless podman keeps the bridge inside the rootless network
+        // namespace, so a host-bound proxy can never serve an --internal
+        // network no matter what address it listens on. Not fixable in the
+        // pack: it needs rootful podman or docker.
+        if run("podman info --format '{{.Host.Security.Rootless}}'").as_deref() == Some("true") {
+            eprintln!(
+                "skipping: rootless podman cannot route an --internal network to a host-bound \
+                 proxy (needs rootful podman or a docker daemon)"
+            );
+            return;
+        }
     }
-    if !has("curl") {
+    if run("command -v curl").is_none() {
         eprintln!("skipping: curl not on PATH in this environment (needed inside the chroot)");
         return;
     }
