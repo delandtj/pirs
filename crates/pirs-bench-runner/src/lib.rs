@@ -73,6 +73,32 @@ pub fn build_provider(provider: &Provider) -> Arc<dyn LlmProvider> {
     }
 }
 
+/// Map a harness test id to a filesystem path worth protecting, if any.
+///
+/// - Pytest/go/nextest: `path/to/file.py::node` → `path/to/file.py`
+/// - Bare path-like ids: `tests/foo.py` when they look like test files
+/// - Django/unittest labels `test_x (mod.Class)`: no reliable path → `None`
+///   (handled by [`GitWorkspace::scrub_test_like_changes`] instead)
+fn test_id_to_protected_path(id: &str) -> Option<String> {
+    let id = id.trim();
+    if id.is_empty() {
+        return None;
+    }
+    // Pytest node id
+    if let Some(path) = id.split("::").next() {
+        if (path.contains('/') || path.ends_with(".py") || path.ends_with(".rs"))
+            && !path.is_empty()
+        {
+            return Some(path.to_string());
+        }
+    }
+    // Already a path
+    if (id.contains('/') || id.ends_with(".py")) && pirs_bench::is_likely_test_path(id) {
+        return Some(id.to_string());
+    }
+    None
+}
+
 /// Model/provider/budget knobs for an [`AgentExecutor`].
 pub struct AgentConfig {
     pub model: String,
@@ -194,14 +220,14 @@ impl AgentExecutor {
             .cloned()
             .collect();
 
-        // The test file of an id is the segment before "::" (pytest/go/nextest
-        // node ids all share this shape).
+        // Test files to restore after each attempt. Pytest/go/nextest use
+        // `path::node`; django/unittest labels are `test_name (mod.Class)` with
+        // no path — those cannot be mapped here, so `scrub_test_like_changes`
+        // is the belt-and-suspenders path for agent-only / django.
         let protected: Vec<String> = targets
             .iter()
             .chain(keep_green.iter())
-            .filter_map(|id| id.split("::").next())
-            .filter(|f| !f.is_empty())
-            .map(|f| f.to_string())
+            .filter_map(|id| test_id_to_protected_path(id))
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect();
@@ -260,26 +286,20 @@ impl AgentExecutor {
         use pirs_bench::Verdict;
         match v {
             Verdict::Done => "verification passed — required tests are green".into(),
-            Verdict::NotYet(_) => {
-                "previous attempt incomplete: some required tests still fail \
+            Verdict::NotYet(_) => "previous attempt incomplete: some required tests still fail \
                  (test names withheld — re-diagnose from the issue and repository)"
-                    .into()
-            }
-            Verdict::Regressed(_) => {
-                "previous attempt regressed something that must stay green \
+                .into(),
+            Verdict::Regressed(_) => "previous attempt regressed something that must stay green \
                  (test names withheld)"
-                    .into()
-            }
+                .into(),
             Verdict::TargetNotCollected(_) => {
                 "previous attempt: harness could not collect a required test \
                  (test names withheld)"
                     .into()
             }
-            Verdict::Flaky(_) => {
-                "previous attempt looked fixed once but did not reconfirm \
+            Verdict::Flaky(_) => "previous attempt looked fixed once but did not reconfirm \
                  (test names withheld)"
-                    .into()
-            }
+                .into(),
         }
     }
 
@@ -321,6 +341,7 @@ impl AgentExecutor {
             cascade: None,
             thrash: None,
             skip_remaining_if: None,
+            hybrid: None,
             budgets: Budgets {
                 max_turns: Some(self.max_turns_per_attempt),
                 max_tool_calls: None,
@@ -448,25 +469,74 @@ impl AgentExecutor {
         }
     }
 
-    /// Record a `phase.start` trace event (no-op without a recorder).
+    /// Human-visible role label for phase logs (SPARK/EMBER/PLAN/EXEC/…).
+    fn phase_role_label(req: &PhaseReq) -> &'static str {
+        let sys = req.system.to_ascii_uppercase();
+        match req.scope {
+            ToolScope::ReadOnly => {
+                if sys.contains("SPARK") {
+                    "SPARK"
+                } else if sys.contains("CRITIC") {
+                    "CRITIC"
+                } else {
+                    "PLAN"
+                }
+            }
+            ToolScope::Full => {
+                if sys.contains("EMBER") {
+                    "EMBER"
+                } else {
+                    "EXEC"
+                }
+            }
+        }
+    }
+
+    /// Record a `phase.start` trace event and always print a visible line to stderr.
     fn record_phase_start(&self, req: &PhaseReq, model: &str) {
+        let role = Self::phase_role_label(req);
+        let scope = format!("{:?}", req.scope);
+        eprintln!(
+            "phase.start role={role} id={} scope={scope} model={model} fresh={} attempt={}",
+            req.phase_id, req.fresh, self.attempt_no
+        );
+        // First line of system prompt — proves which strategy persona is live.
+        if let Some(line) = req.system.lines().next() {
+            let line = line.trim();
+            if !line.is_empty() {
+                let clip: String = line.chars().take(120).collect();
+                eprintln!("phase.system {clip}");
+            }
+        }
         if let Some(r) = &self.recorder {
             r.event(
                 "phase.start",
                 serde_json::json!({
                     "phase": req.phase_id,
+                    "role": role,
                     "attempt": self.attempt_no,
-                    "scope": format!("{:?}", req.scope),
+                    "scope": scope,
                     "fresh": req.fresh,
                     "model": model,
                     "prompt": req.prompt,
+                    "system": req.system,
                 }),
             );
         }
     }
 
-    /// Record a `phase.end` trace event (no-op without a recorder).
+    /// Record a `phase.end` trace event and always print a visible line to stderr.
     fn record_phase_end(&self, phase_id: &str, messages: usize, output: &str) {
+        let out_chars = output.chars().count();
+        let out_preview: String = output
+            .chars()
+            .take(160)
+            .collect::<String>()
+            .replace('\n', "\\n");
+        eprintln!(
+            "phase.end id={phase_id} attempt={} messages={messages} output_chars={out_chars} preview={out_preview}",
+            self.attempt_no
+        );
         if let Some(r) = &self.recorder {
             r.event(
                 "phase.end",
@@ -590,6 +660,11 @@ impl PhaseDriver for AgentExecutor {
     /// or on shared conversation state. I/O-bound LLM calls interleave at their
     /// await points, so N branches finish in ~one branch's wall-clock.
     fn run_parallel(&mut self, reqs: &[PhaseReq]) -> Vec<anyhow::Result<String>> {
+        eprintln!(
+            "phase.fan.start strategy_step branches={} attempt={}",
+            reqs.len(),
+            self.attempt_no
+        );
         // Per-branch config (each may override the model) and private context.
         let cfgs: Vec<LoopConfig> = reqs
             .iter()
@@ -644,6 +719,11 @@ impl PhaseDriver for AgentExecutor {
             self.record_phase_end(&req.phase_id, msgs.len(), &text);
             out.push(Ok(text));
         }
+        eprintln!(
+            "phase.fan.end branches_ok={} attempt={}",
+            out.iter().filter(|r| r.is_ok()).count(),
+            self.attempt_no
+        );
         out
     }
 }
@@ -680,11 +760,12 @@ impl Executor for AgentExecutor {
             strategy::run_strategy(&strategy, self, &task)?;
         }
 
-        // Integrity: revert any edits to protected test files, so verification
-        // always runs against the original tests. A fix that only touched a test
-        // therefore leaves the tree unchanged and cannot pass.
+        // Integrity: revert protected test files AND any other test-like edits
+        // (django labels don't map to paths; agent-only often gets empty
+        // targets). A fix that only touched tests leaves the tree unchanged.
         let protected: Vec<&str> = self.protected.iter().map(String::as_str).collect();
         let _ = self.ws.restore_paths(&protected);
+        let _ = self.ws.scrub_test_like_changes();
 
         let after = self.ws.diff().unwrap_or_default();
         // A candidate worth verifying exists iff the (non-test) tree changed.

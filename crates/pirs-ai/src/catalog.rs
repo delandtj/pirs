@@ -51,7 +51,12 @@ fn now_secs() -> u64 {
 
 pub fn catalog_cache_dir() -> Option<PathBuf> {
     let home = std::env::var_os("HOME")?;
-    Some(PathBuf::from(home).join(".pirs").join("cache").join("catalogs"))
+    Some(
+        PathBuf::from(home)
+            .join(".pirs")
+            .join("cache")
+            .join("catalogs"),
+    )
 }
 
 pub fn catalog_path(backend: &str) -> Option<PathBuf> {
@@ -107,7 +112,9 @@ pub fn fetch_catalog(backend: &BackendEntry) -> anyhow::Result<CatalogFile> {
     // something is wrong (bad key, wrong base URL, gated User-Agent) and the
     // error says so rather than a stale const hiding it.
     let models = match kind {
-        BackendKind::OpenaiCompatible => fetch_openai_compatible_models(backend, api_key.as_deref()),
+        BackendKind::OpenaiCompatible => {
+            fetch_openai_compatible_models(backend, api_key.as_deref())
+        }
         BackendKind::Anthropic => fetch_anthropic_models(backend, api_key.as_deref()),
     }
     .with_context(|| format!("catalog {}", backend.name))?;
@@ -239,7 +246,9 @@ fn fetch_anthropic_models(
         .user_agent(default_user_agent())
         .build()
         .context("http client")?;
-    let mut req = client.get(&url).header("anthropic-version", ANTHROPIC_VERSION);
+    let mut req = client
+        .get(&url)
+        .header("anthropic-version", ANTHROPIC_VERSION);
     let mut oauth_bearer = false;
     if let Some(key) = api_key {
         if is_oauth_token(key) {

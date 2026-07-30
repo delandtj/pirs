@@ -17,8 +17,8 @@ pub use anthropic::AnthropicClient;
 pub use auth::{AuthScheme, Credential, CredentialStore, OAuthConfig, OAuthFlow, Token};
 pub use backends_builtin::{
     active_backends, active_portable_models, backend_key_present, builtin_registry,
-    dashscope_coding_user_agent, default_user_agent, is_dashscope_coding_url,
-    kimi_token_files, kimi_user_agent, KIMI_BASE_URL,
+    dashscope_coding_user_agent, default_user_agent, is_dashscope_coding_url, kimi_token_files,
+    kimi_user_agent, KIMI_BASE_URL,
 };
 pub use catalog::{
     catalog_status, load_catalog, refresh_active, refresh_backend, search_catalogs, CatalogFile,
@@ -29,9 +29,9 @@ pub use env_auth::{non_empty_env, resolve_openai_compat, well_known_key_envs};
 pub use model_ref::{format_pin, parse_pin, ModelSpec};
 pub use openai::OpenAiCompat;
 pub use registry_file::{
-    api_key_for_alias, build_routing_provider, expected_key_envs,
-    load_user_registry, merge as merge_registry, parse_from_config_value, registry_file_has_models,
-    user_config_path, BackendEntry, ModelEntry, RegistryFile, ServeEntry,
+    api_key_for_alias, build_routing_provider, expected_key_envs, load_user_registry,
+    merge as merge_registry, parse_from_config_value, registry_file_has_models, user_config_path,
+    BackendEntry, ModelEntry, RegistryFile, ServeEntry,
 };
 pub use routing::{BackendKind, BackendSpec, ModelRoute, RoutingProvider, ServeTarget};
 

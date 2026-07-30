@@ -6,8 +6,8 @@
 use std::sync::Arc;
 
 use pirs_ai::{
-    api_key_for_alias, build_routing_provider, load_user_registry,
-    OpenAiCompat, RegistryFile, LlmProvider,
+    api_key_for_alias, build_routing_provider, load_user_registry, LlmProvider, OpenAiCompat,
+    RegistryFile,
 };
 
 pub use pirs_ai::{

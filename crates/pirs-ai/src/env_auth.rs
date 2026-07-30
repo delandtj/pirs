@@ -86,7 +86,6 @@ fn model_looks_openrouter(model: &str) -> bool {
 mod tests {
     use super::*;
 
-
     fn clear_keys() {
         for k in [
             "OPENAI_BASE_URL",
@@ -137,7 +136,7 @@ mod tests {
 
     #[test]
     fn openai_base_url_does_not_pair_foreign_keys() {
-        let _g = LOCK.lock().unwrap();
+        let _g = crate::test_env_guard();
         clear_keys();
         std::env::set_var("OPENAI_BASE_URL", "https://evil.example/v1");
         std::env::set_var("DASHSCOPE_API_KEY", "dscope-secret");

@@ -34,7 +34,11 @@ pub struct BackendEntry {
     /// empty: a raw token file, or `path#entry` selecting one entry of a JSON
     /// credential store. Accepts `api_key_file = "..."` for a single source.
     /// See ADR-0001.
-    #[serde(default, alias = "api_key_file", deserialize_with = "crate::auth::scheme::string_or_seq")]
+    #[serde(
+        default,
+        alias = "api_key_file",
+        deserialize_with = "crate::auth::scheme::string_or_seq"
+    )]
     pub api_key_files: Vec<String>,
     #[serde(default)]
     pub headers: HashMap<String, String>,
@@ -195,8 +199,11 @@ pub fn build_routing_provider(
         // Only warn for backends the user explicitly configured beyond builtins
         // is hard to know; warn only when key env is set-name but empty and
         // they have at least one other key (noise reduction for full builtin set).
-        let mut headers: Vec<(String, String)> =
-            b.headers.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+        let mut headers: Vec<(String, String)> = b
+            .headers
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
         // Ensure Coding Plan backends always carry a coding-agent User-Agent
         // even if user config replaced the builtin entry without headers.
         if crate::is_dashscope_coding_url(&b.base_url)
@@ -204,10 +211,7 @@ pub fn build_routing_provider(
                 .iter()
                 .any(|(k, _)| k.eq_ignore_ascii_case("user-agent"))
         {
-            headers.push((
-                "User-Agent".into(),
-                crate::dashscope_coding_user_agent(),
-            ));
+            headers.push(("User-Agent".into(), crate::dashscope_coding_user_agent()));
         } else if !headers
             .iter()
             .any(|(k, _)| k.eq_ignore_ascii_case("user-agent"))

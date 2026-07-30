@@ -7,8 +7,8 @@ use std::sync::Arc;
 
 use pirs_ai::{
     api_key_for_alias as shared_api_key, build_routing_provider as shared_build,
-    expected_key_envs as shared_envs,
-    merge_registry, parse_from_config_value as shared_parse, LlmProvider, RoutingProvider,
+    expected_key_envs as shared_envs, merge_registry, parse_from_config_value as shared_parse,
+    LlmProvider, RoutingProvider,
 };
 
 pub use pirs_ai::RegistryFile;

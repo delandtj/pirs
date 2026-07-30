@@ -201,7 +201,6 @@ fn set_owner_only(_path: &std::path::Path) -> anyhow::Result<()> {
 mod tests {
     use super::*;
 
-
     #[test]
     fn set_get_save_load_roundtrip() {
         let _g = crate::test_env_guard();
@@ -210,7 +209,12 @@ mod tests {
 
         let mut store = CredentialStore::load();
         assert!(store.is_empty());
-        store.set("openrouter", Credential::ApiKey { key: "sk-or".into() });
+        store.set(
+            "openrouter",
+            Credential::ApiKey {
+                key: "sk-or".into(),
+            },
+        );
         store.set(
             "anthropic-sub",
             Credential::Token(Token {
@@ -224,10 +228,7 @@ mod tests {
         store.save().unwrap();
 
         let loaded = CredentialStore::load();
-        assert_eq!(
-            loaded.get("openrouter").map(|c| c.secret()),
-            Some("sk-or")
-        );
+        assert_eq!(loaded.get("openrouter").map(|c| c.secret()), Some("sk-or"));
         assert_eq!(loaded.get("anthropic-sub").map(|c| c.secret()), Some("at"));
 
         #[cfg(unix)]
@@ -279,8 +280,15 @@ mod tests {
         .unwrap();
         // The very first write (no credentials.json yet) must fold in the legacy
         // key, not create a fresh file that suppresses later migration.
-        CredentialStore::update(|s| s.set("kimi", Credential::ApiKey { key: "sk-kimi".into() }))
-            .unwrap();
+        CredentialStore::update(|s| {
+            s.set(
+                "kimi",
+                Credential::ApiKey {
+                    key: "sk-kimi".into(),
+                },
+            )
+        })
+        .unwrap();
         let loaded = CredentialStore::load();
         assert_eq!(loaded.get("kimi").map(|c| c.secret()), Some("sk-kimi"));
         assert_eq!(

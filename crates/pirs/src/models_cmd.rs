@@ -72,7 +72,10 @@ fn cmd_key(args: &[&str]) -> anyhow::Result<()> {
         bail!("usage: pirs key NAME=value   or   pirs key NAME value");
     };
     let path = crate::secrets_edit::set_secret_env(name, &value)?;
-    println!("wrote {name} → {} (mode 600); process env updated", path.display());
+    println!(
+        "wrote {name} → {} (mode 600); process env updated",
+        path.display()
+    );
     Ok(())
 }
 
@@ -146,9 +149,16 @@ pub fn login_guide(cwd: &Path) -> anyhow::Result<()> {
         println!("Log in to more, or add another account below.\n");
     }
 
-    println!("  {:<12} {:<26} {:<26} STATUS", "BACKEND", "PROVIDER", "LOG IN WITH");
+    println!(
+        "  {:<12} {:<26} {:<26} STATUS",
+        "BACKEND", "PROVIDER", "LOG IN WITH"
+    );
     for b in &reg.backends {
-        let status = if is_logged_in(b) { "connected" } else { "logged-out" };
+        let status = if is_logged_in(b) {
+            "connected"
+        } else {
+            "logged-out"
+        };
         println!(
             "  {:<12} {:<26} {:<26} {}",
             b.name,
@@ -253,14 +263,9 @@ fn cmd_models(cwd: &Path, args: &[&str]) -> anyhow::Result<()> {
                 let name = args[1].to_string();
                 print!("refreshing {name}… ");
                 let reg = reg.clone();
-                let (cat, path) = tokio::task::block_in_place(|| {
-                    pirs_ai::refresh_backend(&reg, &name)
-                })?;
-                println!(
-                    "ok — {} models → {}",
-                    cat.models.len(),
-                    path.display()
-                );
+                let (cat, path) =
+                    tokio::task::block_in_place(|| pirs_ai::refresh_backend(&reg, &name))?;
+                println!("ok — {} models → {}", cat.models.len(), path.display());
             } else {
                 println!("refreshing active backends (keys present)…");
                 let reg = reg.clone();
@@ -338,10 +343,7 @@ fn cmd_models(cwd: &Path, args: &[&str]) -> anyhow::Result<()> {
             Ok(())
         }
         other => {
-            bail!(
-                "unknown models subcommand {other:?}\n{}",
-                help_text()
-            );
+            bail!("unknown models subcommand {other:?}\n{}", help_text());
         }
     }
 }
@@ -370,11 +372,7 @@ fn print_models_summary(reg: &pirs_ai::RegistryFile) {
             continue;
         }
         let tier = m.tier.as_deref().unwrap_or("-");
-        println!(
-            "  {:<22} [{tier}]  {}",
-            m.alias,
-            targets.join("  ")
-        );
+        println!("  {:<22} [{tier}]  {}", m.alias, targets.join("  "));
     }
     println!("  (* = key present)");
     println!();
@@ -394,7 +392,10 @@ fn print_models_summary(reg: &pirs_ai::RegistryFile) {
                     if stale { " (stale)" } else { "" }
                 );
             }
-            None => println!("  {:<18} (not cached — pirs models refresh {})", b.name, b.name),
+            None => println!(
+                "  {:<18} (not cached — pirs models refresh {})",
+                b.name, b.name
+            ),
         }
     }
     println!();

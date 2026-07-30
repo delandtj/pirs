@@ -37,7 +37,10 @@ impl Pkce {
     fn from_verifier(verifier: String) -> Self {
         let digest = Sha256::digest(verifier.as_bytes());
         let challenge = b64url(&digest);
-        Self { verifier, challenge }
+        Self {
+            verifier,
+            challenge,
+        }
     }
 }
 

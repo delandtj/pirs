@@ -174,7 +174,6 @@ mod tests {
     use super::*;
     use crate::auth::store::Token;
 
-
     fn apikey_scheme(env: &str) -> AuthScheme {
         AuthScheme::api_key_env_only(env)
     }
@@ -184,9 +183,19 @@ mod tests {
         let _g = crate::test_env_guard();
         std::env::set_var("PIRS_RES_TEST", "from-env");
         let mut store = CredentialStore::default();
-        store.set("b", Credential::ApiKey { key: "from-store".into() });
+        store.set(
+            "b",
+            Credential::ApiKey {
+                key: "from-store".into(),
+            },
+        );
 
-        let m = resolve_backend(&store, "b", &apikey_scheme("PIRS_RES_TEST"), Some("from-flag"));
+        let m = resolve_backend(
+            &store,
+            "b",
+            &apikey_scheme("PIRS_RES_TEST"),
+            Some("from-flag"),
+        );
         assert_eq!(m.secret.as_deref(), Some("from-flag"));
         assert_eq!(m.source, AuthSource::Flag);
         std::env::remove_var("PIRS_RES_TEST");
@@ -197,7 +206,12 @@ mod tests {
         let _g = crate::test_env_guard();
         std::env::set_var("PIRS_RES_TEST", "from-env");
         let mut store = CredentialStore::default();
-        store.set("b", Credential::ApiKey { key: "from-store".into() });
+        store.set(
+            "b",
+            Credential::ApiKey {
+                key: "from-store".into(),
+            },
+        );
 
         let m = resolve_backend(&store, "b", &apikey_scheme("PIRS_RES_TEST"), None);
         assert_eq!(m.secret.as_deref(), Some("from-store"));
@@ -256,7 +270,12 @@ mod tests {
 
         // Stored credential overrides both.
         let mut store = CredentialStore::default();
-        store.set("kimi", Credential::ApiKey { key: "from-store".into() });
+        store.set(
+            "kimi",
+            Credential::ApiKey {
+                key: "from-store".into(),
+            },
+        );
         let m = resolve_backend(&store, "kimi", &scheme, None);
         assert_eq!(m.secret.as_deref(), Some("from-store"));
         assert_eq!(m.source, AuthSource::Store);
@@ -281,10 +300,7 @@ mod tests {
         let mut store = CredentialStore::default();
         let scheme = AuthScheme::default();
 
-        assert_eq!(
-            status(&store, "gone", &scheme),
-            CredentialStatus::LoggedOut
-        );
+        assert_eq!(status(&store, "gone", &scheme), CredentialStatus::LoggedOut);
 
         store.set(
             "valid",

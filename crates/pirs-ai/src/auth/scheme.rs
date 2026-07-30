@@ -303,7 +303,10 @@ mod tests {
         std::fs::write(&blank, "\n \n").unwrap();
         assert_eq!(read_key_source(blank.to_str().unwrap()), None);
 
-        assert_eq!(read_key_source(dir.path().join("nope").to_str().unwrap()), None);
+        assert_eq!(
+            read_key_source(dir.path().join("nope").to_str().unwrap()),
+            None
+        );
     }
 
     #[test]
@@ -324,7 +327,10 @@ mod tests {
             Some("sk-kimi-from-pi")
         );
         // A plain string value works too (pirs' own legacy auth.json shape).
-        assert_eq!(read_key_source(&format!("{p}#bare")).as_deref(), Some("sk-bare"));
+        assert_eq!(
+            read_key_source(&format!("{p}#bare")).as_deref(),
+            Some("sk-bare")
+        );
         // Absent entry, secret-less object, and non-string all fall through.
         assert_eq!(read_key_source(&format!("{p}#missing")), None);
         assert_eq!(read_key_source(&format!("{p}#junk")), None);
@@ -333,7 +339,10 @@ mod tests {
         // Selecting an entry out of a non-JSON file is a miss, not a panic.
         let raw = dir.path().join("RAW");
         std::fs::write(&raw, "sk-raw").unwrap();
-        assert_eq!(read_key_source(&format!("{}#any", raw.to_str().unwrap())), None);
+        assert_eq!(
+            read_key_source(&format!("{}#any", raw.to_str().unwrap())),
+            None
+        );
     }
 
     #[test]
@@ -343,7 +352,10 @@ mod tests {
             expand_tilde("~/KIMI_TOKEN"),
             std::path::PathBuf::from(&home).join("KIMI_TOKEN")
         );
-        assert_eq!(expand_tilde("/abs/path"), std::path::PathBuf::from("/abs/path"));
+        assert_eq!(
+            expand_tilde("/abs/path"),
+            std::path::PathBuf::from("/abs/path")
+        );
     }
 
     #[test]

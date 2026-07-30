@@ -188,7 +188,9 @@ mod tests {
         let commands = discover_commands(dir.path());
         // path field is product-facing (/help shows it)
         assert!(
-            commands.iter().all(|c| c.path.extension().and_then(|e| e.to_str()) == Some("md")),
+            commands
+                .iter()
+                .all(|c| c.path.extension().and_then(|e| e.to_str()) == Some("md")),
             "file commands must retain source path"
         );
         assert_eq!(commands.len(), 1);
