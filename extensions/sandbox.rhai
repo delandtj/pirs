@@ -264,7 +264,15 @@ fn docker_network_gateway(engine) {
             return "";
         }
     }
-    let gateway = exec(`${engine} network inspect ${net_name} --format "{{(index .IPAM.Config 0).Gateway}}"`, 5).output;
+    // The two engines report the gateway under different schemas: docker nests
+    // it in IPAM.Config, podman's native inspect exposes Subnets. Asking podman
+    // for the docker shape does not return empty, it errors, so pick by engine.
+    let format = if engine == "podman" {
+        "{{(index .Subnets 0).Gateway}}"
+    } else {
+        "{{(index .IPAM.Config 0).Gateway}}"
+    };
+    let gateway = exec(`${engine} network inspect ${net_name} --format "${format}"`, 5).output;
     gateway.trim();
     gateway
 }
@@ -273,10 +281,14 @@ fn docker_network_gateway(engine) {
 // Docker is checked first only because it's the more common install; either
 // is equally suitable here.
 fn container_engine() {
-    if exec("command -v docker", 5).code == 0 {
+    // Probe the daemon, not just the CLI. A docker client with no reachable
+    // daemon is common on machines that actually run podman, and picking it on
+    // `command -v` alone fails later with a confusing network error instead of
+    // falling through to the engine that works.
+    if exec("docker info", 20).code == 0 {
         return "docker";
     }
-    if exec("command -v podman", 5).code == 0 {
+    if exec("podman info", 20).code == 0 {
         return "podman";
     }
     ""
@@ -371,7 +383,14 @@ fn tool_bash(args) {
                 exec(`rm -f "${script_path}"`, 5);
                 return `sandbox.rhai: could not create/inspect the "pirs-sandbox-net" ${engine} network needed for egress allowlisting. Check ${engine} is running and this user can reach its daemon.`;
             }
-            if !ensure_egress_proxy(gateway, allow_domains) {
+            // Listen on all interfaces rather than on `gateway`. Podman creates
+            // the bridge lazily -- only once the first container attaches -- so
+            // the gateway address does not exist yet at bind time and binding it
+            // fails with EADDRNOTAVAIL. Docker creates it at `network create`, so
+            // this only ever bit podman. Egress stays enforced either way: the
+            // network is `--internal`, so anything that ignores the proxy has no
+            // route out at all, rather than the allowlist being advisory.
+            if !ensure_egress_proxy("0.0.0.0", allow_domains) {
                 exec(`rm -f "${script_path}"`, 5);
                 return `sandbox.rhai: the egress-allowlisting proxy failed to start — see ${egress_scratch_dir()}/proxy.log. Requires python3 on PATH.`;
             }
