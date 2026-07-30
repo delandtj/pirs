@@ -382,4 +382,86 @@ mod tests {
         assert_eq!(m[0].id, "a/b");
         assert_eq!(m[0].ctx, Some(100));
     }
+
+    #[test]
+    fn parse_anthropic_style_catalog() {
+        // Anthropic's /v1/models uses display_name and carries no context field;
+        // the shared parser has to map it rather than drop the label.
+        let body = r#"{"data":[
+            {"type":"model","id":"claude-sonnet-4-5","display_name":"Claude Sonnet 4.5"},
+            {"type":"model","id":"claude-opus-4-1","display_name":"Claude Opus 4.1"}
+        ]}"#;
+        let m = parse_openai_models_json(body).unwrap();
+        assert_eq!(m.len(), 2);
+        // Sorted by id, so opus sorts ahead of sonnet regardless of input order.
+        assert_eq!(m[0].id, "claude-opus-4-1");
+        assert_eq!(m[0].name.as_deref(), Some("Claude Opus 4.1"));
+        assert_eq!(m[1].id, "claude-sonnet-4-5");
+        assert_eq!(m[1].name.as_deref(), Some("Claude Sonnet 4.5"));
+        // Anthropic's list carries no context field; absent, not invented.
+        assert_eq!(m[0].ctx, None);
+    }
+
+    /// One-shot HTTP server on loopback that answers every request with `body`.
+    /// Returns its base URL. Nothing leaves the machine.
+    fn serve_once(body: &'static str) -> String {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            if let Ok((mut sock, _)) = listener.accept() {
+                let mut buf = [0u8; 2048];
+                let _ = sock.read(&mut buf);
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\
+                     Content-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = sock.write_all(resp.as_bytes());
+            }
+        });
+        format!("http://127.0.0.1:{port}")
+    }
+
+    /// Keyless OpenAI-compatible backend pointed at `base_url`.
+    fn test_backend(name: &str, base_url: String) -> BackendEntry {
+        BackendEntry {
+            name: name.into(),
+            kind: "openai_compatible".into(),
+            base_url,
+            api_key_env: None,
+            api_key_files: Vec::new(),
+            headers: Default::default(),
+        }
+    }
+
+    #[test]
+    fn fetch_catalog_errors_rather_than_caching_an_empty_catalog() {
+        let _g = crate::test_env_guard();
+        let home = tempfile::tempdir().unwrap();
+        std::env::set_var("HOME", home.path());
+        let backend = test_backend("test-empty", serve_once(r#"{"data":[]}"#));
+        let err = fetch_catalog(&backend).expect_err("empty catalog must not be cached");
+        let msg = format!("{err:#}");
+        // A provider reporting nothing is a real fault (bad key / wrong base_url
+        // / gated UA), not something to persist as a valid empty catalog.
+        assert!(msg.contains("reported no models"), "{msg}");
+        assert!(msg.contains("test-empty"), "{msg}");
+    }
+
+    #[test]
+    fn fetch_catalog_accepts_a_non_empty_response() {
+        let _g = crate::test_env_guard();
+        let home = tempfile::tempdir().unwrap();
+        std::env::set_var("HOME", home.path());
+        let backend = test_backend(
+            "test-ok",
+            serve_once(r#"{"data":[{"id":"m1","context_length":8}]}"#),
+        );
+        let cat = fetch_catalog(&backend).expect("non-empty catalog");
+        assert_eq!(cat.backend, "test-ok");
+        assert_eq!(cat.models.len(), 1);
+        assert_eq!(cat.models[0].id, "m1");
+    }
 }

@@ -95,6 +95,58 @@ pub fn expected_key_envs(registry: &RegistryFile) -> Vec<String> {
     shared_envs(registry)
 }
 
+/// The backends that would serve `model`, named as the user would log in to
+/// them. A `backend/model` pin names exactly one; a portable alias names every
+/// serve target it has. Empty when the model is unknown to the registry.
+fn backends_serving(registry: &RegistryFile, model: &str) -> Vec<String> {
+    if let Some((backend, _)) = model.split_once('/') {
+        return registry
+            .backends
+            .iter()
+            .filter(|b| b.name == backend)
+            .map(|b| b.name.clone())
+            .collect();
+    }
+    registry
+        .models
+        .iter()
+        .find(|m| m.alias == model)
+        .map(|m| {
+            let mut names: Vec<String> = m.serve.iter().map(|s| s.backend.clone()).collect();
+            names.dedup();
+            names
+        })
+        .unwrap_or_default()
+}
+
+/// Why no credential resolved for `model`, phrased for a human.
+///
+/// The router produces this diagnostic once it is built, but the top-level key
+/// resolver in `main` bails before that point, so a user with nothing configured
+/// would otherwise only ever see the generic "set OPENAI_API_KEY" hint for a
+/// model they never chose. Returns `None` when the model is not in the registry
+/// (nothing specific to say) or when some serving backend *is* logged in -- then
+/// the failure is something other than being logged out, and the generic hint is
+/// the honest one. Wording matches `RoutingProvider`'s so both paths agree.
+pub fn logged_out_hint(registry: &RegistryFile, model: &str) -> Option<String> {
+    let names = backends_serving(registry, model);
+    if names.is_empty() {
+        return None;
+    }
+    let active: std::collections::HashSet<&str> = pirs_ai::active_backends(registry)
+        .into_iter()
+        .map(|b| b.name.as_str())
+        .collect();
+    if names.iter().any(|n| active.contains(n.as_str())) {
+        return None;
+    }
+    Some(format!(
+        "not logged in to any backend serving {model:?} ({}) - run `pirs login <backend>`, \
+         or pick a model you are logged in to (`pirs models`)",
+        names.join(", ")
+    ))
+}
+
 /// When `current` is a portable alias with no logged-in serve backend, pick an
 /// alias that does have one. Returns `None` when `current` is already usable (or
 /// is a `backend/model` pin, or nothing is logged in at all) -- in those cases the
@@ -304,5 +356,97 @@ serve = [{ backend = "b", model = "new" }]
         assert_eq!(targets.len(), 2);
         assert_eq!(targets[0].backend_name, "openrouter");
         assert_eq!(targets[1].backend_name, "dashscope");
+    }
+
+    /// Sandbox HOME (so the credential store is empty) and clear both sample
+    /// backends' env keys, so "logged in" is only ever what a test opts into.
+    fn logged_out_env() -> (impl Drop, tempfile::TempDir) {
+        let guard = crate::test_env_guard();
+        let dir = tempfile::tempdir().unwrap();
+        std::env::set_var("HOME", dir.path());
+        std::env::remove_var("OPENROUTER_API_KEY");
+        std::env::remove_var("DASHSCOPE_API_KEY");
+        (guard, dir)
+    }
+
+    #[test]
+    fn logged_out_hint_names_the_backends_to_log_in_to() {
+        let (_g, _home) = logged_out_env();
+        let reg = parse_registry_toml(SAMPLE).unwrap();
+        let hint = logged_out_hint(&reg, "deepseek-v4-flash").expect("logged out of both");
+        assert!(hint.contains("openrouter"), "{hint}");
+        assert!(hint.contains("dashscope"), "{hint}");
+        assert!(hint.contains("pirs login"), "no remedy offered: {hint}");
+    }
+
+    #[test]
+    fn logged_out_hint_is_silent_when_a_serving_backend_is_logged_in() {
+        let (_g, _home) = logged_out_env();
+        std::env::set_var("OPENROUTER_API_KEY", "sk-test-or");
+        let reg = parse_registry_toml(SAMPLE).unwrap();
+        let hint = logged_out_hint(&reg, "deepseek-v4-flash");
+        std::env::remove_var("OPENROUTER_API_KEY");
+        // openrouter serves it and is logged in, so a missing key is some other
+        // problem -- the generic hint is the honest one.
+        assert_eq!(hint, None);
+    }
+
+    #[test]
+    fn logged_out_hint_for_a_pin_names_only_the_pinned_backend() {
+        let (_g, _home) = logged_out_env();
+        let reg = parse_registry_toml(SAMPLE).unwrap();
+        let hint = logged_out_hint(&reg, "dashscope/qwen3.5-plus").expect("logged out");
+        assert!(hint.contains("dashscope"), "{hint}");
+        assert!(
+            !hint.contains("openrouter"),
+            "unrelated backend named: {hint}"
+        );
+    }
+
+    #[test]
+    fn logged_out_hint_says_nothing_about_an_unknown_model() {
+        let (_g, _home) = logged_out_env();
+        let reg = parse_registry_toml(SAMPLE).unwrap();
+        assert_eq!(logged_out_hint(&reg, "gpt-4o-mini"), None);
+    }
+
+    #[test]
+    fn retarget_leaves_an_explicit_pin_alone() {
+        let (_g, _home) = logged_out_env();
+        std::env::set_var("DASHSCOPE_API_KEY", "sk-test-ds");
+        let reg = parse_registry_toml(SAMPLE).unwrap();
+        let got = retarget_default_model(&reg, "openrouter/deepseek/deepseek-v4-flash");
+        std::env::remove_var("DASHSCOPE_API_KEY");
+        assert_eq!(got, None);
+    }
+
+    #[test]
+    fn retarget_is_a_noop_when_nothing_is_logged_in() {
+        let (_g, _home) = logged_out_env();
+        let reg = parse_registry_toml(SAMPLE).unwrap();
+        // Nothing to retarget *to*; let the real auth error surface instead.
+        assert_eq!(retarget_default_model(&reg, "gpt-4o-mini"), None);
+    }
+
+    #[test]
+    fn retarget_keeps_an_already_servable_alias() {
+        let (_g, _home) = logged_out_env();
+        std::env::set_var("DASHSCOPE_API_KEY", "sk-test-ds");
+        let reg = parse_registry_toml(SAMPLE).unwrap();
+        let got = retarget_default_model(&reg, "qwen-plus");
+        std::env::remove_var("DASHSCOPE_API_KEY");
+        assert_eq!(got, None);
+    }
+
+    #[test]
+    fn retarget_moves_an_unservable_default_to_a_logged_in_alias() {
+        let (_g, _home) = logged_out_env();
+        std::env::set_var("DASHSCOPE_API_KEY", "sk-test-ds");
+        let reg = parse_registry_toml(SAMPLE).unwrap();
+        // clap's default assumes an OpenAI key nobody here has; dashscope is
+        // logged in and serves deepseek-v4-flash (registry order picks it).
+        let got = retarget_default_model(&reg, "gpt-4o-mini");
+        std::env::remove_var("DASHSCOPE_API_KEY");
+        assert_eq!(got.as_deref(), Some("deepseek-v4-flash"));
     }
 }

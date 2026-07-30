@@ -612,6 +612,13 @@ async fn main() -> anyhow::Result<()> {
         // to unrelated providers. Named backends carry their own key (ADR-0001).
         .or(compat_key)
         .with_context(|| {
+            // Logged out of every backend that serves this model is the common
+            // case and has a precise remedy; say that instead of listing every
+            // env var pirs knows about. Same wording the router would use if we
+            // got far enough to build it.
+            if let Some(hint) = crate::registry::logged_out_hint(&model_registry, &cli.model) {
+                return hint;
+            }
             let mut hint = format!("no API key: pass --api-key, run `pirs login`, set {env_var}");
             let mut envs = crate::registry::expected_key_envs(&model_registry);
             for k in pirs_ai::well_known_key_envs() {

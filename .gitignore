@@ -7,6 +7,13 @@ __pycache__/
 .pirs/graph.db-wal
 .pirs/graph.db-shm
 .pirs/mutants/
+# Per-run agent state. The rest of .pirs/ (profiles, strategies, handoff.md) is
+# tracked config, so this is deliberately narrow rather than ignoring .pirs/.
+.pirs/todos.json
+# pirs run from inside a crate writes its own .pirs/ there (e.g. pirs-bench-runner).
+**/.pirs/todos.json
+**/.pirs/sessions/
+**/.pirs/memory.db
 
 # CommandCode tool artifacts
 .commandcode/
